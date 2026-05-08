@@ -1,0 +1,8 @@
+2026-05-08 19:35:49 [INFO] steam_tracker.tracker: Engine started. 1 targets, 30s interval.
+2026-05-08 19:35:49 [INFO] steam_tracker.tracker: Initialised Jahrein v3.1 (76561197987548080) -- state=Snooze, playing Legion TD 2
+2026-05-08 19:36:11 [INFO] steam_tracker.tracker: Engine shutdown complete.
+2026-05-08 19:40:52 [INFO] steam_tracker.tracker: Engine started. 4 targets, 30s interval.
+2026-05-08 19:40:53 [INFO] steam_tracker.tracker: Initialised Wildxia (76561198849349146) -- state=Online, playing ARC Raiders
+2026-05-08 19:40:53 [INFO] steam_tracker.tracker: Initialised Nuriben (76561198423626910) -- state=Snooze
+2026-05-08 19:40:53 [INFO] steam_tracker.tracker: Initialised Hippi Akın (76561198203075461) -- state=Online
+2026-05-08 19:43:23 [INFO] steam_tracker.tracker: Status Hippi Akın: Online -> Away

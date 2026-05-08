@@ -1,0 +1,2 @@
+[console_scripts]
+steam-tracker = steam_tracker.cli:main
