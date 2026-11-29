@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="system">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Steam Tracker</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/app.css?v=__VERSION__">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="topbar">
+    <a class="brand" href="#/" aria-label="Steam Tracker home">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+        <circle cx="16" cy="16" r="12.5" fill="none" stroke="currentColor" stroke-width="2" opacity=".28"/>
+        <path d="M16 3.5 A12.5 12.5 0 0 1 27.6 20.6" fill="none" stroke="var(--accent)" stroke-width="3.2" stroke-linecap="round"/>
+        <circle cx="16" cy="16" r="3.2" fill="currentColor"/>
+      </svg>
+      <span class="brand-name">Steam Tracker</span>
+    </a>
+    <nav class="mainnav" aria-label="Main">
+      <a href="#/" data-nav="overview" data-i18n="nav.overview">Overview</a>
+      <a href="#/lookup" data-nav="lookup" data-i18n="nav.lookup">Look up</a>
+      <a href="#/compare" data-nav="compare" data-i18n="nav.compare">Compare</a>
+      <a href="#/history" data-nav="history" data-i18n="nav.history">History</a>
+      <a href="#/settings" data-nav="settings" data-i18n="nav.settings">Settings</a>
+    </nav>
+    <div class="engine" id="engine"></div>
+    <span class="sr-only" id="engine-live" aria-live="polite"></span>
+  </header>
+  <main id="main" tabindex="-1"></main>
+  <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+  <div class="tooltip" id="tooltip" role="tooltip" hidden></div>
+  <noscript>Steam Tracker needs JavaScript enabled.</noscript>
+  <script src="/static/i18n.js?v=__VERSION__"></script>
+  <script src="/static/charts.js?v=__VERSION__"></script>
+  <script src="/static/app.js?v=__VERSION__"></script>
+</body>
+</html>

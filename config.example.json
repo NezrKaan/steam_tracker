@@ -1,0 +1,61 @@
+{
+  "api_key": "YOUR_STEAM_WEB_API_KEY (or set the STEAM_API_KEY environment variable)",
+  "target_users": [
+    "76561197960287930"
+  ],
+  "poll_interval": 30,
+  "deep_refresh_minutes": 30,
+  "collect": {
+    "bans": true,
+    "level": true,
+    "friends": true,
+    "library": true,
+    "achievements": true,
+    "achievement_games": 30
+  },
+  "display_timezone": "local",
+  "notifiers": [
+    {
+      "type": "discord",
+      "enabled": false,
+      "webhook_url": "https://discord.com/api/webhooks/...",
+      "username": "Steam Tracker"
+    },
+    {
+      "type": "telegram",
+      "enabled": false,
+      "bot_token": "123456:ABC...",
+      "chat_id": "@channel"
+    }
+  ],
+  "notify_events": [
+    "status",
+    "game",
+    "profile",
+    "bans",
+    "level",
+    "friends",
+    "alert"
+  ],
+  "alert_rules": [
+    {
+      "name": "Late-night gaming",
+      "match": {
+        "event_kind": "game",
+        "between_hours": [
+          1,
+          6
+        ]
+      }
+    }
+  ],
+  "track_profile_changes": true,
+  "language": "auto",
+  "web_host": "127.0.0.1",
+  "web_port": 8765,
+  "open_browser": true,
+  "autostart": true,
+  "database_path": "steam_tracker.db",
+  "log_level": "INFO",
+  "log_file": "tracker.log"
+}
