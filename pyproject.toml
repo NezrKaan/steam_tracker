@@ -4,23 +4,51 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "steam-tracker"
-version = "2.0.0"
-description = "Async OSINT presence monitor for Steam profiles."
+version = "3.1.0"
+description = "Web app and CLI for presence monitoring and activity analysis (incl. timezone estimation) of public Steam profiles."
 readme = "README.md"
 requires-python = ">=3.10"
 authors = [{ name = "NezrKaan" }]
 license = { text = "MIT" }
-dependencies = [
-    "aiohttp>=3.9.0",
-    "aiosqlite>=0.19.0",
-    "pydantic>=2.5.0",
-    "rich>=13.7.0",
-    "typer>=0.9.0",
-    "python-dateutil>=2.8.2",
+keywords = ["steam", "presence", "tracker", "analytics", "dashboard", "cli"]
+classifiers = [
+    "Environment :: Console",
+    "Environment :: Web Environment",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Topic :: Utilities",
 ]
+dependencies = [
+    "rich>=13.7",
+    "click>=8.1",
+    "requests>=2.31",
+    "pydantic>=2.5",
+    "tzdata; sys_platform == 'win32'",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[project.urls]
+Homepage = "https://github.com/NezrKaan/steam_tracker"
 
 [project.scripts]
 steam-tracker = "steam_tracker.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["steam_tracker*"]
+
+[tool.setuptools.package-data]
+"steam_tracker.web" = ["static/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "W", "I", "B", "UP"]
+ignore = ["B905"]

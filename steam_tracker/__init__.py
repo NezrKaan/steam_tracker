@@ -1,2 +1,3 @@
-"""Steam Tracker - Advanced OSINT monitoring for Steam profiles."""
-__version__ = "2.0.0"
+"""Steam Tracker - presence monitoring and activity analysis for public Steam profiles."""
+
+__version__ = "3.1.0"
