@@ -1,63 +1,189 @@
-# Steam Tracker v2
+# Steam Tracker v3
 
-Async OSINT presence monitor for Steam profiles. Tracks status transitions, game sessions, and profile metadata changes in real time, persists everything to SQLite, dispatches alerts to Discord/Telegram, and ships with a live terminal dashboard plus statistical analysis tools.
+Presence monitoring and activity analysis for **public** Steam profiles, as a **web app** (the main way to use it)
+with a full **command line** alongside. It records when a profile is online, what it plays and on which client,
+collects everything else the official Steam Web API exposes (bans, level, friends, library, achievement
+timestamps) and turns it into charts, plain-language conclusions and a **timezone estimate with an honest
+confidence level**.
 
-## Installation
+![Overview](docs/web-overview.png)
+
+## What you get
+
+- **Overview** - live status of everyone you track, how long they have been in that state, online time today,
+  and a 24-hour *day ribbon* showing their typical day in their own estimated local time, with the current hour marked.
+- **Profile analysis** - time online per day (in game vs. online), daily rhythm (first and last time online),
+  online share by hour, a weekday x hour heatmap, timezone estimate, games, session lengths, clients and status.
+  **Every chart carries the conclusions drawn from it**, and the strongest ones are summarised at the top
+  ("night owl: 27% of online time falls between 00:00 and 05:00", "rarely online on weekday daytimes, consistent
+  with work or school hours", ...).
+- **Look up** any public profile without tracking it: library, achievement and last-played timestamps already
+  give a timezone estimate.
+- **Compare** tracked profiles side by side, including the best time to find most of them online.
+- **History** of every recorded event, filterable by profile, type and period.
+- **Settings for everything** - Steam Web API key (verified with Steam before it is saved), profiles, polling,
+  what to collect, notifications (Discord, Telegram, webhooks, with a test button), alert rules, language,
+  theme, timezone, export, web address.
+- English and Turkish interface, light and dark theme, keyboard-accessible charts with a table view for each.
+- **Reliable tracking** - restart-safe sessions, tracker downtime is never counted as "offline", retries with
+  backoff, Steam rate-limit handling, only one tracker per database, automatic migration from v2.
+
+## Install and start
 
 ```bash
 git clone https://github.com/NezrKaan/steam_tracker.git
 cd steam_tracker
 pip install -e .
+steam-tracker            # opens the web app in your browser
 ```
 
-Requires Python 3.10+ and a Steam Web API key (https://steamcommunity.com/dev/apikey).
+Requires Python 3.10+. On the first start the page walks you through adding a free Steam Web API key from
+<https://steamcommunity.com/dev/apikey> and the profiles to track. Tracking runs while the app is open;
+`Ctrl+C` in the terminal stops it. `python -m steam_tracker` works everywhere `steam-tracker` does.
 
-## Quick start
+| Option | |
+|---|---|
+| `steam-tracker web --port 9000` | another port (the next free one is used when it is taken) |
+| `--no-browser` | don't open a browser window |
+| `--no-tracking` | start with tracking paused |
+| `--host 0.0.0.0` | reachable from other devices; every request then needs the access token that is part of the printed link |
+| `-c path/to/config.json` | use another config file (also `STEAM_TRACKER_CONFIG`) |
+
+![Profile](docs/web-profile.png)
+
+![Charts with their conclusions](docs/web-charts.png)
+
+![Timezone estimate](docs/web-timezone.png)
+
+![Compare](docs/web-compare.png)
+
+![Settings](docs/web-settings.png)
+
+![Turkish, dark theme](docs/web-overview-tr-dark.png)
+
+## Command line
+
+Everything is also available in the terminal. The web app and the commands share the same config file and
+database; only one of them can track at a time (a second tracker on the same database refuses to start),
+while reports, history and exports can run at any time.
 
 ```bash
-python -m steam_tracker init
-python -m steam_tracker add gabelogannewell
-python -m steam_tracker run
+steam-tracker init                                   # API key + options (validated against Steam)
+steam-tracker add https://steamcommunity.com/id/someone 76561197960287930
+steam-tracker run                                    # live terminal dashboard, Ctrl+C to stop
+steam-tracker report someone                         # full analysis of one profile
 ```
 
-## Commands
+![Live dashboard](docs/dashboard.png)
 
-| Command | Description |
+| Command | What it does |
 |---|---|
-| init | Interactive first-time configuration. |
-| add <target> | Resolve a vanity URL/profile URL/steamid64 and add it. |
-| remove <steamid> | Stop tracking a target. |
-| list | Show every tracked target with last known state. |
-| run | Start the polling engine (`--headless` for daemon mode). |
-| stats | Aggregate playtime, session counts, top games. |
-| history | Merged chronological event timeline. |
-| heatmap <steamid> | Weekday x hour activity heatmap. |
-| export <dir> | Dump events/sessions/profile changes to CSV. |
-| config-example | Print example config.json. |
+| *(none)* / `web` | Opens the web app (see above). |
+| `init` | Interactive setup; the key is checked with Steam before it is saved. |
+| `add <profile>...` | Track profiles. Accepts profile URLs, custom URL names, SteamID64, `STEAM_0:X:Y`, `[U:1:X]` and friend codes. |
+| `remove <profile>...` | Stop tracking (`--purge` also deletes stored history). |
+| `list` | Tracked profiles with their last known state. |
+| `run` | Live terminal dashboard. `--headless` prints events as log lines (servers/services), `--inline` avoids full-screen mode. |
+| `report <profile>` | Everything about one profile: profile, activity, rhythm, timezone, games, events, name history. Works for **any** public profile; tracked ones also use their history. `--games N` (achievement scan depth), `--offline`, `--json`. Alias: `lookup`. |
+| `stats` | Side-by-side comparison of all tracked profiles. |
+| `history [profile]` | Merged event timeline (`--kind`, `--since 24h`, `-n`). |
+| `export <dir>` | All tables as CSV, or one JSON file (`--format json`, `--target`). |
+| `doctor` | Checks config, API key, database, tz database and terminal. |
+| `config-example` | Prints an example `config.json` with every option. |
+| `help` | The command overview. |
 
-## Architecture
+![Profile report in the terminal](docs/report.png)
 
-- `steam_api.py` -- async Steam Web API client (aiohttp + retry/backoff).
-- `database.py` -- async SQLite layer (aiosqlite).
-- `tracker.py` -- main polling engine, change detection, alert evaluation.
-- `notifiers.py` -- Discord, Telegram, generic webhook fan-out.
-- `analyzer.py` -- statistics & merged timeline queries.
-- `tui.py` -- Rich live dashboard.
-- `cli.py` -- Typer CLI.
-- `config.py` -- Pydantic-validated config.
-- `models.py` -- dataclasses & PersonaState enum.
+## How the timezone estimate works
+
+People are active at characteristic local times: little activity at night, most in the evening.
+Steam Tracker builds a 24-hour activity profile in UTC from up to three independent sources:
+
+| Source | What it uses | Notes |
+|---|---|---|
+| Presence | Live tracking, weighted by state (Online = 1, Away = 0.3, Snooze = 0.05) | Normalised by how long the tracker actually watched each hour, so tracker downtime is never mistaken for sleep. |
+| Achievements | Achievement unlock timestamps | Bursts within 10 minutes count once (mass unlocks, tools). |
+| Last played | `rtime_last_played` of every game in the library | Available instantly, even for profiles you have never tracked. |
+
+For every UTC offset the profile is correlated with a typical local-time curve of PC players, the result
+is bootstrapped (days / events are resampled) to measure stability, and the sources are combined according
+to how much data each has.
+
+**Limits - read the confidence, not just the number.** Timing alone cannot tell a night owl from someone
+a few zones further west: a player who sleeps 05:00-13:00 looks like a normal sleeper 2-3 hours west.
+Therefore:
+
+- *High* confidence requires a clear daily rhythm **and** agreement with the profile country.
+- Without a profile country the best you get is *Medium*, and the likely range is widened by the typical
+  sleep-schedule spread.
+- When the profile country is consistent, its offset is used for local times; when it is not, the report
+  says so.
+- One or two days of data, or activity spread evenly over 24 hours (e.g. Steam left running), give *Low* or no estimate.
+
+## Data collected
+
+All data comes from official Steam Web API endpoints and only what the profile owner made public.
+Private profiles are shown as private; their presence is not recorded because Steam reports them as offline.
+
+| Endpoint | Used for |
+|---|---|
+| `ISteamUser/GetPlayerSummaries` | status, game, client flags, profile fields (every poll, 100 profiles per call) |
+| `ISteamUser/GetPlayerBans` | VAC / game / community / trade bans |
+| `ISteamUser/GetFriendList` | friend count, added / removed friends |
+| `IPlayerService/GetOwnedGames` | library, playtime (Windows / macOS / Linux / Steam Deck), last played |
+| `IPlayerService/GetBadges` | level, XP, badges |
+| `ISteamUserStats/GetPlayerAchievements` | achievement unlock times (incremental, recently played games first) |
+| `ISteamUser/ResolveVanityURL` | custom URL -> SteamID64 |
+
+Deep data refreshes every `deep_refresh_minutes` and is spread over poll cycles, so a few profiles cost
+roughly 3-5k API calls per day (Steam's limit is 100k).
+
+## Configuration
+
+Everything below can be changed on the **Settings** page; `config.json` is where it is stored
+(relative paths are relative to the config file).
+
+| Key | Default | Description |
+|---|---|---|
+| `api_key` | - | Steam Web API key. The `STEAM_API_KEY` environment variable overrides it and is never written to disk. |
+| `target_users` | `[]` | SteamID64s to track. |
+| `poll_interval` | `30` | Seconds between presence checks (10-3600). |
+| `deep_refresh_minutes` | `30` | Bans, level, friends, library refresh interval (0 = off). |
+| `collect` | all `true` | Toggle `bans`, `level`, `friends`, `library`, `achievements`; `achievement_games` = scan depth. |
+| `display_timezone` | `"local"` | `"local"`, `"UTC"` or an IANA name such as `"Europe/Istanbul"`. |
+| `language` | `"auto"` | Web app language: `"auto"` (browser), `"en"` or `"tr"`. |
+| `notifiers` | `[]` | Discord / Telegram / webhook channels (see `config-example`). |
+| `notify_events` | status, game, profile, bans, level, friends, alert | Which events are sent. Status notifications only fire for online/offline, not Away/Snooze churn. |
+| `alert_rules` | `[]` | e.g. `{"name": "Late game", "match": {"event_kind": "game", "game": "counter", "between_hours": [1, 6]}}` |
+| `web_host`, `web_port` | `127.0.0.1`, `8765` | Where the web app listens. |
+| `open_browser`, `autostart` | `true`, `true` | Open the browser / start tracking when the web app starts. |
+| `database_path`, `log_file`, `log_level` | | Storage and logging. |
+
+Keep `config.json` private - it is in `.gitignore`. If a key was ever committed, revoke it at
+<https://steamcommunity.com/dev/apikey> and create a new one.
+
+## Web app security
+
+- Listens on `127.0.0.1` only by default, and rejects requests whose `Host` header is not local
+  (protects against DNS rebinding).
+- Changes require a JSON request with a custom header that browsers will not send cross-site, plus a
+  same-origin check, so other websites cannot drive the app.
+- With `--host 0.0.0.0` (or any non-local address) every request also needs a random per-start token.
+- The API key, webhook URLs and bot tokens are never sent back to the browser in full.
+- Strict Content-Security-Policy; no external scripts, fonts or trackers. Only profile pictures are loaded
+  from Steam's image servers.
 
 ## Running as a service
 
 ```ini
 [Unit]
 Description=Steam Tracker
-After=network.target
+After=network-online.target
 
 [Service]
 Type=simple
-User=tracker
 WorkingDirectory=/opt/steam_tracker
+Environment=STEAM_API_KEY=your-key-here
 ExecStart=/usr/bin/python3 -m steam_tracker run --headless
 Restart=on-failure
 RestartSec=10
@@ -66,12 +192,34 @@ RestartSec=10
 WantedBy=multi-user.target
 ```
 
+Or run the web app headless and open it from another machine through an SSH tunnel:
+`ExecStart=/usr/bin/python3 -m steam_tracker web --no-browser`, then `ssh -L 8765:127.0.0.1:8765 server`.
+
+`report`, `stats`, `history` and `export` can run at the same time as the tracker (SQLite WAL mode).
+
+## Upgrading from v2
+
+Just run v3 against your existing files. `config.json` is read as-is, and the database is migrated in place
+on first start (existing profiles, status events, sessions and profile changes are kept). Presence-based
+analysis starts accumulating from the first v3 run.
+
+## Development
+
+```bash
+pip install -e ".[dev]"
+pytest
+python -m tests.web_demo      # the web app with fictional demo players, no API key or network needed
+```
+
+The test suite runs fully offline (fake Steam API, synthetic players with known time zones), including
+end-to-end tests of the web API (security checks, settings, profiles, exports).
+
 ## Disclaimer
 
-Only consumes public data from the official Steam Web API. Cannot bypass privacy settings. You are responsible for compliance with the Steam Web API Terms of Use and applicable privacy laws (GDPR, KVKK, etc.). Intended for security research, authorised investigations, and personal use.
+Only consumes public data from the official Steam Web API and cannot bypass privacy settings. You are
+responsible for complying with the Steam Web API Terms of Use and applicable privacy laws (GDPR, KVKK, ...).
+Intended for personal use, security research and authorised investigations.
 
 ## License
 
-MIT.
-
-Author: NezrKaan -- https://nezrkaan.com
+MIT. Author: NezrKaan - <https://nezrkaan.com>
