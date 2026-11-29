@@ -1,0 +1,22 @@
+# Local configuration (may contain your Steam Web API key)
+config.json
+
+# Tracking data and logs
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.log.*
+exports/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+*.db.lock

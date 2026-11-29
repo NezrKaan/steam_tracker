@@ -1,14 +1,20 @@
-"""Notification dispatchers -- Discord, Telegram, generic webhook."""
+"""Notification channels: Discord webhook, Telegram bot, generic JSON webhook.
+
+Sending happens on a small background thread pool so a slow webhook never delays
+polling. Failures are logged and otherwise ignored.
+"""
 from __future__ import annotations
 
-import asyncio
+import html
 import logging
-from abc import ABC, abstractmethod
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
-import aiohttp
+import requests
 
+from . import __version__
 from .config import (
     DiscordNotifierConfig,
     GenericWebhookConfig,
@@ -17,140 +23,116 @@ from .config import (
 )
 
 logger = logging.getLogger(__name__)
+TIMEOUT = 10
 
 
+@dataclass
 class Notification:
-    """Channel-agnostic notification payload."""
-
-    def __init__(
-        self,
-        title: str,
-        description: str,
-        color: int = 0x3498DB,
-        thumbnail_url: str | None = None,
-        fields: list[dict[str, str]] | None = None,
-        url: str | None = None,
-    ) -> None:
-        self.title = title
-        self.description = description
-        self.color = color
-        self.thumbnail_url = thumbnail_url
-        self.fields = fields or []
-        self.url = url
-
-    def as_plain_text(self) -> str:
-        lines = [f"*{self.title}*", self.description]
-        for f in self.fields:
-            lines.append(f"\n{f['name']}: {f['value']}")
-        if self.url:
-            lines.append(f"\n{self.url}")
-        return "\n".join(lines)
+    title: str
+    description: str
+    subject: str | None = None  # player name, rendered bold where supported
+    color: int = 0x66C0F4
+    thumbnail_url: str | None = None
+    fields: list[tuple[str, str]] = field(default_factory=list)
+    url: str | None = None
 
 
-class Notifier(ABC):
-    @abstractmethod
-    async def send(self, session: aiohttp.ClientSession, notification: Notification) -> None: ...
+class Notifier:
+    name = "notifier"
+
+    def send(self, session: requests.Session, n: Notification) -> int:  # pragma: no cover
+        """Send and return the HTTP status code."""
+        raise NotImplementedError
 
 
 class DiscordNotifier(Notifier):
+    name = "discord"
+
     def __init__(self, config: DiscordNotifierConfig) -> None:
         self.config = config
 
-    async def send(self, session: aiohttp.ClientSession, notification: Notification) -> None:
-        embed = {
-            "title": notification.title,
-            "description": notification.description,
-            "color": notification.color,
+    def send(self, session: requests.Session, n: Notification) -> int:
+        description = f"**{_discord_escape(n.subject)}** · {n.description}" if n.subject else n.description
+        embed: dict[str, Any] = {
+            "title": n.title[:256],
+            "description": description[:4000],
+            "color": n.color,
             "timestamp": datetime.now(timezone.utc).isoformat(),
-            "footer": {"text": "Steam Tracker v2"},
+            "footer": {"text": f"Steam Tracker {__version__}"},
         }
-        if notification.thumbnail_url:
-            embed["thumbnail"] = {"url": notification.thumbnail_url}
-        if notification.fields:
+        if n.thumbnail_url:
+            embed["thumbnail"] = {"url": n.thumbnail_url}
+        if n.fields:
             embed["fields"] = [
-                {"name": f["name"], "value": f["value"], "inline": True}
-                for f in notification.fields
+                {"name": k[:256], "value": (v or "-")[:1024], "inline": True} for k, v in n.fields[:25]
             ]
-        if notification.url:
-            embed["url"] = notification.url
-
-        payload = {"username": self.config.username, "embeds": [embed]}
-        try:
-            async with session.post(
-                self.config.webhook_url, json=payload, timeout=aiohttp.ClientTimeout(total=10)
-            ) as resp:
-                if resp.status >= 400:
-                    body = await resp.text()
-                    logger.warning("Discord webhook %s: %s", resp.status, body[:200])
-        except Exception as exc:
-            logger.warning("Discord notify failed: %s", exc)
+        if n.url:
+            embed["url"] = n.url
+        resp = session.post(
+            self.config.webhook_url,
+            json={"username": self.config.username, "embeds": [embed]},
+            timeout=TIMEOUT,
+        )
+        if resp.status_code >= 400:
+            logger.warning("Discord webhook HTTP %s: %s", resp.status_code, resp.text[:200])
+        return resp.status_code
 
 
 class TelegramNotifier(Notifier):
+    name = "telegram"
+
     def __init__(self, config: TelegramNotifierConfig) -> None:
         self.config = config
 
-    async def send(self, session: aiohttp.ClientSession, notification: Notification) -> None:
-        url = f"https://api.telegram.org/bot{self.config.bot_token}/sendMessage"
-        text_lines = [f"*{_escape_md(notification.title)}*", "", _escape_md(notification.description)]
-        if notification.fields:
-            text_lines.append("")
-            for f in notification.fields:
-                text_lines.append(f"_{_escape_md(f['name'])}:_ {_escape_md(f['value'])}")
-        if notification.url:
-            text_lines.append("")
-            text_lines.append(notification.url)
-        payload = {
-            "chat_id": self.config.chat_id,
-            "text": "\n".join(text_lines),
-            "parse_mode": "MarkdownV2",
-            "disable_web_page_preview": True,
-        }
-        try:
-            async with session.post(
-                url, json=payload, timeout=aiohttp.ClientTimeout(total=10)
-            ) as resp:
-                if resp.status >= 400:
-                    body = await resp.text()
-                    logger.warning("Telegram %s: %s", resp.status, body[:200])
-        except Exception as exc:
-            logger.warning("Telegram notify failed: %s", exc)
+    def send(self, session: requests.Session, n: Notification) -> int:
+        body = html.escape(n.description)
+        if n.subject:
+            body = f"<b>{html.escape(n.subject)}</b> · {body}"
+        lines = [f"<b>{html.escape(n.title)}</b>", body]
+        for key, value in n.fields:
+            lines.append(f"<i>{html.escape(key)}:</i> {html.escape(value or '-')}")
+        if n.url:
+            lines.append(html.escape(n.url))
+        resp = session.post(
+            f"https://api.telegram.org/bot{self.config.bot_token}/sendMessage",
+            json={
+                "chat_id": self.config.chat_id,
+                "text": "\n".join(lines)[:4000],
+                "parse_mode": "HTML",
+                "disable_web_page_preview": True,
+            },
+            timeout=TIMEOUT,
+        )
+        if resp.status_code >= 400:
+            logger.warning("Telegram HTTP %s: %s", resp.status_code, resp.text[:200])
+        return resp.status_code
 
 
 class GenericWebhookNotifier(Notifier):
+    name = "webhook"
+
     def __init__(self, config: GenericWebhookConfig) -> None:
         self.config = config
 
-    async def send(self, session: aiohttp.ClientSession, notification: Notification) -> None:
+    def send(self, session: requests.Session, n: Notification) -> int:
         payload = {
-            "title": notification.title,
-            "description": notification.description,
-            "color": f"#{notification.color:06x}",
-            "thumbnail": notification.thumbnail_url,
-            "fields": notification.fields,
-            "url": notification.url,
+            "title": n.title,
+            "subject": n.subject,
+            "description": n.description,
+            "color": f"#{n.color:06x}",
+            "thumbnail": n.thumbnail_url,
+            "fields": [{"name": k, "value": v} for k, v in n.fields],
+            "url": n.url,
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
-        try:
-            async with session.post(
-                self.config.url,
-                json=payload,
-                headers=self.config.headers,
-                timeout=aiohttp.ClientTimeout(total=10),
-            ) as resp:
-                if resp.status >= 400:
-                    body = await resp.text()
-                    logger.warning("Webhook %s: %s", resp.status, body[:200])
-        except Exception as exc:
-            logger.warning("Webhook notify failed: %s", exc)
+        resp = session.post(self.config.url, json=payload, headers=self.config.headers, timeout=TIMEOUT)
+        if resp.status_code >= 400:
+            logger.warning("Webhook HTTP %s: %s", resp.status_code, resp.text[:200])
+        return resp.status_code
 
 
-_TG_ESCAPE_CHARS = r"_*[]()~`>#+-=|{}.!\\"
-
-
-def _escape_md(text: Any) -> str:
-    s = str(text)
-    return "".join(f"\\{c}" if c in _TG_ESCAPE_CHARS else c for c in s)
+def _discord_escape(text: str) -> str:
+    return "".join(f"\\{c}" if c in "*_~`|>" else c for c in text)
 
 
 def build_notifier(config: NotifierConfig) -> Notifier:
@@ -164,24 +146,34 @@ def build_notifier(config: NotifierConfig) -> Notifier:
 
 
 class NotificationManager:
-    """Fan-out a notification to all enabled notifiers concurrently."""
+    """Fan a notification out to every enabled channel without blocking the caller."""
 
     def __init__(self, configs: list[NotifierConfig]) -> None:
         self._notifiers = [build_notifier(c) for c in configs if c.enabled]
-        self._session: aiohttp.ClientSession | None = None
+        self._session = requests.Session()
+        self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="notify") if self._notifiers else None
 
-    async def __aenter__(self) -> "NotificationManager":
-        self._session = aiohttp.ClientSession()
-        return self
+    @property
+    def enabled(self) -> bool:
+        return bool(self._notifiers)
 
-    async def __aexit__(self, *_: Any) -> None:
-        if self._session is not None:
-            await self._session.close()
+    @property
+    def channels(self) -> list[str]:
+        return [n.name for n in self._notifiers]
 
-    async def dispatch(self, notification: Notification) -> None:
-        if not self._notifiers or self._session is None:
+    def dispatch(self, notification: Notification) -> None:
+        if not self._pool:
             return
-        await asyncio.gather(
-            *(n.send(self._session, notification) for n in self._notifiers),
-            return_exceptions=True,
-        )
+        for notifier in self._notifiers:
+            self._pool.submit(self._safe_send, notifier, notification)
+
+    def _safe_send(self, notifier: Notifier, notification: Notification) -> None:
+        try:
+            notifier.send(self._session, notification)
+        except Exception as exc:  # noqa: BLE001 - never let a channel break tracking
+            logger.warning("%s notification failed: %s", notifier.name, exc)
+
+    def close(self) -> None:
+        if self._pool:
+            self._pool.shutdown(wait=True, cancel_futures=False)
+        self._session.close()
