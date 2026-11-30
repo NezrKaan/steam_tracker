@@ -7,6 +7,7 @@ from rich.text import Text
 
 from .. import fmt
 from ..analysis import geo
+from ..analysis.hidden import HIDDEN_CLIENT
 from ..analysis.timezone import TimezoneEstimate
 from ..collectors import bans_clean
 from ..models import CLIENT_LABELS, VISIBILITY_LABELS
@@ -33,6 +34,15 @@ def render_report(r: ReportData, width: int = 100) -> list[RenderableType]:
             note = f"{fmt.date(r.activity.first_seen)} → {fmt.date(r.activity.last_seen)}"
         out.append(section("Activity", note))
         out.append(indent(kv_grid(_activity_rows(r), columns=columns)))
+
+    coverage = _coverage(r)
+    if coverage is not None:
+        out.append(section("Hidden play & tracking gaps"))
+        out.append(indent(coverage))
+
+    if r.partners:
+        out.append(section("Plays together with"))
+        out.append(indent(_partners(r)))
 
     rhythm = _rhythm(r)
     if rhythm is not None:
@@ -198,15 +208,20 @@ def _activity_rows(r: ReportData) -> list[tuple[str, RenderableType | str | None
     a = r.activity
     if a and a.observed > 0:
         rows.append(("Tracked", f"{a.days:.1f} days observed · {a.coverage:.0%} of the period"))
-        rows.append(("Online", f"{fmt.hours(a.online)} · {fmt.hours(a.per_day(a.online))}/day"))
+        hidden = sum(h.seconds for h in r.hidden)
+        online = Text(f"{fmt.hours(a.online)} · {fmt.hours(a.per_day(a.online))}/day")
+        if hidden:
+            online.append(f" · incl. {fmt.hours(hidden)} while appearing offline", style="muted")
+        rows.append(("Online", online))
         rows.append(("In game", f"{fmt.hours(a.in_game)} · {fmt.hours(a.per_day(a.in_game))}/day"))
         rows.append(("Active days", f"{a.active_days} of {max(a.observed_days, a.active_days)}"))
         if a.longest_online:
             rows.append(("Longest online", f"{fmt.duration(a.longest_online)} · {fmt.date(a.longest_online_start)}"))
-        if a.clients:
-            total = sum(a.clients.values())
+        clients = {k: v for k, v in a.clients.items() if k != HIDDEN_CLIENT}
+        if clients:
+            total = sum(clients.values())
             rows.append(
-                ("Clients", " · ".join(f"{CLIENT_LABELS.get(k, k)} {v / total:.0%}" for k, v in a.clients.items()))
+                ("Clients", " · ".join(f"{CLIENT_LABELS.get(k, k)} {v / total:.0%}" for k, v in clients.items()))
             )
         if r.grid is not None:
             weekday = r.grid.weekday_hours()
@@ -275,15 +290,18 @@ def _timezone(tz: TimezoneEstimate, r: ReportData) -> RenderableType:
     if tz.regions:
         grid.add_row("Same clock as", ", ".join(tz.regions))
     if tz.country:
-        name = geo.country_name(tz.country)
+        name = geo.country_name(tz.country) or tz.country
+        if tz.region:
+            name = f"{geo.region_name(tz.country, tz.region) or tz.region}, {name}"
         offsets = ", ".join(geo.format_offset(o) for o in tz.country_offsets) or "?"
-        if tz.country_match is True:
-            verdict = Text("consistent", style="ok")
-        elif tz.country_match is False:
-            verdict = Text("does not match", style="warn")
-        else:
-            verdict = Text("unknown zone", style="muted")
-        grid.add_row("Profile country", Text.assemble(f"{name} ({offsets}) · ", verdict))
+        grid.add_row("Profile location", Text.assemble(f"{name} ({offsets}) · ", _verdict(tz.country_match)))
+    if tz.friends_country:
+        share = f"{(tz.friends_share or 0):.0%} of {tz.friends_total} friends with a country"
+        line = Text(f"{geo.country_name(tz.friends_country) or tz.friends_country} ({share})")
+        if tz.friends_match is not None:
+            line.append(" · ")
+            line.append_text(_verdict(tz.friends_match))
+        grid.add_row("Most friends in", line)
 
     evidence = PlainTable.grid(padding=(0, 1), collapse_padding=False)
     evidence.add_column(no_wrap=True, min_width=12)
@@ -310,6 +328,70 @@ def _timezone(tz: TimezoneEstimate, r: ReportData) -> RenderableType:
     )
     for i, note in enumerate(notes[:4]):
         grid.add_row("Notes" if i == 0 else "", Text(note, style="muted"))
+    return grid
+
+
+def _verdict(match: bool | None) -> Text:
+    if match is True:
+        return Text("consistent", style="ok")
+    if match is False:
+        return Text("does not match", style="warn")
+    return Text("unknown zone", style="muted")
+
+
+REASONS = {
+    "stopped": "tracker not running",
+    "paused": "tracker paused (computer asleep?)",
+    "unreachable": "Steam unreachable",
+    "unknown": "no data",
+}
+
+
+def _coverage(r: ReportData) -> RenderableType | None:
+    """Play while appearing offline (counted as active) and time the tracker did not watch
+    (unknown, never counted as offline)."""
+    if not r.hidden and not r.gaps:
+        return None
+    grid = PlainTable.grid(padding=(0, 2))
+    grid.add_column(style="label", no_wrap=True, min_width=14)
+    grid.add_column()
+    if r.hidden:
+        total = sum(h.seconds for h in r.hidden)
+        head = Text(f"{fmt.duration(total)} in {len(r.hidden)} stretch{'es' if len(r.hidden) != 1 else ''}")
+        head.append("  · estimated from library playtime and achievement times; counted as active", style="muted")
+        grid.add_row("Hidden play", head)
+        for h in sorted(r.hidden, key=lambda x: x.end, reverse=True)[:6]:
+            line = Text(f"{fmt.stamp(h.start, r.now)} → {fmt.clock(h.end, seconds=False)}  ")
+            line.append(f"{h.game or 'unknown game'}", style="")
+            line.append(f"  ~{fmt.duration(h.seconds)}", style="muted")
+            evidence = ", ".join(sorted(h.evidence))
+            line.append(f"  ({evidence})", style="muted")
+            grid.add_row("", line)
+    if r.gaps:
+        total = sum(g.seconds for g in r.gaps)
+        head = Text(f"{fmt.duration(total)} in {len(r.gaps)} gap{'s' if len(r.gaps) != 1 else ''}")
+        head.append("  · unknown, never counted as offline", style="muted")
+        grid.add_row("Not tracked", head)
+        for g in sorted(r.gaps, key=lambda x: x.end, reverse=True)[:6]:
+            line = Text(f"{fmt.stamp(g.start, r.now)} → {fmt.stamp(g.end, r.now)}  ")
+            line.append(fmt.duration(g.seconds))
+            line.append(f"  {REASONS.get(g.reason, g.reason)}", style="muted")
+            grid.add_row("", line)
+    return grid
+
+
+def _partners(r: ReportData) -> RenderableType:
+    grid = PlainTable.grid(padding=(0, 2))
+    grid.add_column(no_wrap=True, min_width=14)
+    grid.add_column(justify="right", no_wrap=True)
+    grid.add_column()
+    for partner in r.partners[:6]:
+        sure = "same lobby/server" if partner.basis == "confirmed" else "friends, same game at the same time"
+        detail = Text(f"{partner.sessions} session{'s' if partner.sessions != 1 else ''}", style="muted")
+        if partner.games:
+            detail.append(f" · mostly {partner.games[0][0]}", style="muted")
+        detail.append(f" · {sure}", style="ok" if partner.basis == "confirmed" else "muted")
+        grid.add_row(partner.name, fmt.duration(partner.seconds), detail)
     return grid
 
 

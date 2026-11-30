@@ -8,7 +8,10 @@ Method
                      tracker actually observed each hour, so tracker downtime is not
                      mistaken for inactivity;
    * achievements  - achievement unlock times (bursts within 10 min collapsed);
-   * last_played   - "last played" timestamps from the game library.
+   * last_played   - "last played" timestamps from the game library;
+   * friends       - when each friendship was made. Either side may have accepted the
+                     request, so this source is weighted lowest; friends often live in the
+                     same timezone, which keeps it useful.
 2. For every whole-hour UTC offset, correlate the profile with a typical local-time
    activity curve for PC players (quiet ~03:00-09:00, peak ~20:00-23:00).
 3. Bootstrap (resample days / events) to see how stable the best offset is; sources
@@ -16,16 +19,18 @@ Method
 
 Caveat: the method assumes a common sleep schedule. Someone who habitually sleeps
 from 05:00 to 13:00 looks like a "normal" sleeper 2-4 hours further west, so the
-estimate is a starting point rather than proof. The profile country, when present,
-is used as an independent cross-check.
+estimate is a starting point rather than proof. The profile country (refined by the
+state or province where Steam gives one) is used as an independent cross-check; when the
+profile has no usable country, the country most of the friends list is used instead.
 """
 from __future__ import annotations
 
 import math
 import random
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import Any
 
 from ..database import PresenceRow
 from ..models import PersonaState
@@ -43,11 +48,17 @@ SOURCE_LABELS = {
     "presence": "Presence",
     "achievements": "Achievements",
     "last_played": "Last played",
+    "friends": "Friendships",
 }
-SOURCE_UNITS = {"presence": "days", "achievements": "unlocks", "last_played": "games"}
-SOURCE_WEIGHTS = {"presence": 1.0, "achievements": 0.8, "last_played": 0.5}
-FULL_SAMPLES = {"presence": 10, "achievements": 250, "last_played": 120}
-MIN_SAMPLES = {"presence": 2, "achievements": 25, "last_played": 25}
+SOURCE_UNITS = {"presence": "days", "achievements": "unlocks", "last_played": "games", "friends": "friendships"}
+SOURCE_WEIGHTS = {"presence": 1.0, "achievements": 0.8, "last_played": 0.5, "friends": 0.35}
+FULL_SAMPLES = {"presence": 10, "achievements": 250, "last_played": 120, "friends": 150}
+MIN_SAMPLES = {"presence": 2, "achievements": 25, "last_played": 25, "friends": 30}
+POINT_SOURCES = ("achievements", "last_played", "friends")
+
+FRIENDS_MIN = 5  # friends with a country before their distribution is used
+FRIENDS_USE_SHARE = 0.5  # the top country must hold at least this share to corroborate
+FRIENDS_HIGH_SHARE = 0.75  # ... and this much to allow "high" confidence on its own
 
 MIN_VALID_HOURS = 18
 MIN_DAY_COVERAGE = 2 * 3600
@@ -110,8 +121,15 @@ class TimezoneEstimate:
     quiet: tuple[int, int] | None = None  # (start hour UTC, length)
     peak: tuple[int, int] | None = None
     country: str | None = None
+    region: str | None = None  # state/province code, when it narrowed the country's zones
     country_offsets: list[float] = field(default_factory=list)
     country_match: bool | None = None
+    friends_country: str | None = None  # where most of the friends list is
+    friends_share: float | None = None
+    friends_total: int = 0  # friends with a country
+    friends_offsets: list[float] = field(default_factory=list)
+    friends_match: bool | None = None
+    corroboration: str | None = None  # region | country | friends: what confirmed the offset
     regions: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     reference_ts: float = 0.0
@@ -336,11 +354,36 @@ def estimate_points(key: str, timestamps: Sequence[float], *, rng: random.Random
 # --------------------------------------------------------------------------- #
 # Combination
 # --------------------------------------------------------------------------- #
+def friends_top(counts: dict[str, Any] | None, at_ts: float) -> tuple[str, float, int, list[float]] | None:
+    """(country, share, friends with a country, offsets) of the friend list's main country."""
+    if not counts:
+        return None
+    countries = {str(k).upper(): int(v) for k, v in (counts.get("countries") or {}).items() if v}
+    total = sum(countries.values())
+    if total < FRIENDS_MIN:
+        return None
+    top, n = max(countries.items(), key=lambda kv: kv[1])
+    offsets = geo.country_offsets(top, at_ts)
+    # Several-zone countries: narrow down with the friends' states when one clearly dominates.
+    regions = {
+        k.split("-", 1)[1]: int(v)
+        for k, v in (counts.get("regions") or {}).items()
+        if str(k).upper().startswith(top + "-") and v
+    }
+    if len(offsets) > 1 and regions:
+        region, rn = max(regions.items(), key=lambda kv: kv[1])
+        if rn >= FRIENDS_MIN and rn / n >= 0.5:
+            offsets = geo.region_offsets(top, region, at_ts) or offsets
+    return top, n / total, total, offsets
+
+
 def estimate_timezone(
     presence_rows: Sequence[PresenceRow] = (),
-    points: dict[str, Sequence[float]] | None = None,
+    points: Mapping[str, Sequence[float]] | None = None,
     *,
     country: str | None = None,
+    region: str | None = None,
+    friend_countries: dict[str, Any] | None = None,
     reference_ts: float | None = None,
     iterations: int = 200,
     seed: int = 1337,
@@ -350,7 +393,7 @@ def estimate_timezone(
     sources: list[SourceResult] = []
     if presence_rows:
         sources.append(estimate_presence(presence_rows, rng=rng, iterations=iterations))
-    for key in ("achievements", "last_played"):
+    for key in POINT_SOURCES:
         if points.get(key):
             sources.append(estimate_points(key, points[key], rng=rng, iterations=iterations))
 
@@ -421,19 +464,38 @@ def estimate_timezone(
 
     stat_lo = signed_delta(estimate.low, best)  # type: ignore[arg-type]
     stat_hi = signed_delta(estimate.high, best)  # type: ignore[arg-type]
-    if estimate.country:
-        estimate.country_offsets = geo.country_offsets(estimate.country, reference_ts)
-        if estimate.country_offsets:
-            lo = min(stat_lo, -1) - SCHEDULE_SLACK
-            hi = max(stat_hi, 1) + SCHEDULE_SLACK
-            estimate.country_match = any(lo <= signed_delta(c, best) <= hi for c in estimate.country_offsets)
+    lo = min(stat_lo, -1) - SCHEDULE_SLACK
+    hi = max(stat_hi, 1) + SCHEDULE_SLACK
 
-    # Timing alone cannot tell a night owl from someone a few zones further west, so
-    # the timezone confidence needs corroboration (the profile country) to be "high".
+    def matches(offsets: Sequence[float]) -> bool:
+        return any(lo <= signed_delta(c, best) <= hi for c in offsets)
+
+    if estimate.country:
+        zones = geo.region_offsets(estimate.country, region, reference_ts)
+        if zones:
+            estimate.region = str(region).upper()
+        estimate.country_offsets = zones or geo.country_offsets(estimate.country, reference_ts)
+        if estimate.country_offsets:
+            estimate.country_match = matches(estimate.country_offsets)
+    top = friends_top(friend_countries, reference_ts)
+    if top is not None:
+        estimate.friends_country, estimate.friends_share, estimate.friends_total, estimate.friends_offsets = top
+        if estimate.friends_offsets and estimate.friends_share >= FRIENDS_USE_SHARE:
+            estimate.friends_match = matches(estimate.friends_offsets)
+
+    # Timing alone cannot tell a night owl from someone a few zones further west, so the
+    # timezone confidence needs corroboration to be "high": the profile country, or - when
+    # the profile has none that fits - a friends list that is mostly in one country.
+    via_friends = bool(estimate.friends_match) and not estimate.country_match
+    if estimate.country_match:
+        estimate.corroboration = "region" if estimate.region else "country"
+    elif via_friends:
+        estimate.corroboration = "friends"
+    firm = bool(estimate.country_match) or (via_friends and (estimate.friends_share or 0) >= FRIENDS_HIGH_SHARE)
     if estimate.signal == "strong":
-        estimate.confidence = "high" if estimate.country_match else "medium"
+        estimate.confidence = "high" if firm else "medium"
     elif estimate.signal == "moderate":
-        estimate.confidence = "medium" if estimate.country_match else "low"
+        estimate.confidence = "medium" if estimate.corroboration else "low"
     else:
         estimate.confidence = "low"
 
@@ -442,23 +504,35 @@ def estimate_timezone(
     estimate.high = best + max(stat_hi, 1) + slack
 
     country = geo.country_name(estimate.country)
+    place = country
+    if estimate.region:
+        place = f"{geo.region_name(estimate.country, estimate.region) or estimate.region}, {country}"
     estimate.local_offset = float(best)
-    if estimate.country_match:
-        nearest = min(estimate.country_offsets, key=lambda c: circ_dist(c, best))
+    confirmed = estimate.country_offsets if estimate.country_match else estimate.friends_offsets if via_friends else []
+    if confirmed:
+        nearest = min(confirmed, key=lambda c: circ_dist(c, best))
         estimate.local_offset = nearest
         rel = signed_delta(nearest, best)  # keep the displayed range consistent with the estimate
         estimate.low = min(estimate.low, best + rel)
         estimate.high = max(estimate.high, best + rel)
+    if estimate.country_match:
+        nearest = estimate.local_offset
         if circ_dist(nearest, best) < 0.01:
-            estimate.basis = f"Activity timing agrees with the profile country ({country})."
+            estimate.basis = f"Activity timing agrees with the profile location ({place})."
         else:
             estimate.basis = (
                 f"Activity timing ({geo.format_offset(best)}) is consistent with the profile "
-                f"country ({country}, {geo.format_offset(nearest)})."
+                f"location ({place}, {geo.format_offset(nearest)})."
             )
+    elif via_friends:
+        friends = geo.country_name(estimate.friends_country)
+        share = f"{(estimate.friends_share or 0) * 100:.0f}%"
+        estimate.basis = f"Activity timing is consistent with where most friends are ({friends}, {share})."
+        if estimate.country_match is False:
+            estimate.basis += f" The profile country ({place}) does not match."
     elif estimate.country_match is False:
-        zones = ", ".join(geo.format_offset(c) for c in estimate.country_offsets[:3])
-        estimate.basis = f"Activity timing only. Profile country {country} ({zones}) does not match."
+        zone_list = ", ".join(geo.format_offset(c) for c in estimate.country_offsets[:3])
+        estimate.basis = f"Activity timing only. Profile location {place} ({zone_list}) does not match."
     else:
         estimate.basis = "Activity timing only; assumes a typical sleep schedule."
     estimate.regions = geo.regions_for_offset(estimate.local_offset, reference_ts)

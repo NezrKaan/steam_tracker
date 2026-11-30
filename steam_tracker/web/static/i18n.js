@@ -240,6 +240,51 @@
     "settings.database_desc": "Relative paths are relative to the config file. The current database is not moved.",
     "settings.log_level": "Log detail", "settings.log_level_desc": "How much is written to tracker.log. DEBUG helps when reporting a problem.",
     "settings.no_tzdata": "Named timezones aren't available on this system. Install the tzdata package (pip install tzdata) to use them.",
+
+    // v3.2: hidden play, tracker gaps, playing together, friends' countries
+    "kind.together": "Playing together", "kind.hidden": "Played while appearing offline", "kind.gap": "Not tracked",
+    "event.together": "started playing {game} with {name} (same {basis})",
+    "event.hidden": "played {game} while appearing offline, about {d}",
+    "event.gap_stopped": "Tracker was not running for {d}. That time is unknown, not offline.",
+    "event.gap_paused": "Tracker was paused for {d} (computer asleep?). That time is unknown, not offline.",
+    "event.gap_unreachable": "Steam was unreachable for {d}. That time is unknown, not offline.",
+    "event.gap_unknown": "No data for {d}. That time is unknown, not offline.",
+    "basis.lobby": "lobby", "basis.server": "server",
+    "notify.together": "Playing together", "notify.hidden": "Play while appearing offline",
+    "tile.together": "Playing together with {names}", "tile.hidden": "Played {game} while appearing offline {ago}",
+    "tile.hidden_today": "{d} of it while appearing offline",
+    "kpi.hidden": "Hidden play", "kpi.hidden_sub": "while appearing offline, counted as active",
+    "kpi.untracked": "Not tracked", "kpi.untracked_sub": "unknown time, never counted as offline",
+    "chart.strips": "Day by day", "chart.strips_sub": "Every stretch of the last {n} days in its state. Clock: {clock}.",
+    "chart.strips_foot": "Hidden play is estimated from library playtime and achievement times, so its exact start and end are approximate. Empty space means there is no data yet.",
+    "legend.offline": "Offline", "legend.hidden": "Played while appearing offline (estimated)", "legend.untracked": "Not tracked (unknown)",
+    "legend.hidden_short": "While appearing offline",
+    "strip.game": "In game", "strip.online": "Online", "strip.idle": "Away or snoozing", "strip.offline": "Offline",
+    "strip.hidden": "Played while appearing offline", "strip.untracked": "Not tracked", "strip.estimated": "estimated from library playtime",
+    "reason.stopped": "Tracker was not running", "reason.paused": "Tracker was paused (computer asleep?)",
+    "reason.unreachable": "Steam was unreachable", "reason.unknown": "No data for this time",
+    "chart.untracked_part": "not tracked", "rhythm.open_start": "tracker was off before this: may have come online earlier",
+    "rhythm.open_end": "tracker was off after this: may have stayed online longer",
+    "rhythm.legend_open": "Dotted end: tracker was off there", "rhythm.legend_gap": "Not tracked",
+    "chart.together": "Played together", "chart.together_sub": "With other tracked profiles in this period",
+    "together.confirmed": "Same lobby or server", "together.likely": "Friends in the same game",
+    "together.sessions": "{n} sessions, latest {ago}", "together.sessions_one": "1 session, {ago}", "together.mostly": "mostly {game}",
+    "together.now": "{n} sessions, together right now", "rhythm.live": "still online",
+    "together.foot": "Same lobby or server: Steam reported both in it at the same time. Friends in the same game: friends playing the same game at the same time for at least 20 minutes.",
+    "chart.friends": "Friends' countries", "chart.friends_sub": "{n} of {total} friends show a country on their profile",
+    "chart.friends_foot": "Only these totals are stored, nothing about individual friends.", "friends.other": "Other countries",
+    "tz.src.friends": "Friendship times", "tz.unit.friends": "friendships",
+    "tz.checks": "Cross-checks", "tz.check_profile": "Profile location", "tz.check_friends": "Where most friends are",
+    "tz.check_friends_val": "{country}, {share} of friends", "tz.check_yes": "fits", "tz.check_no": "doesn't fit", "tz.check_unset": "not set",
+    "tz.basis_friends": "Their activity fits where most of their friends are: {country} ({share} of friends with a country).",
+    "facts.friend_countries": "Friends' countries", "facts.friend_countries_val": "{share} {country} ({n} with a country)",
+    "facts.hidden": "Hidden play", "facts.untracked": "Not tracked",
+    "compare.hidden": "Hidden play", "compare.together": "Who plays together",
+    "compare.together_sub": "Tracked profiles seen in the same lobby or server, or friends playing the same game at the same time",
+    "compare.together_none": "No two tracked profiles have played together in this period.",
+    "collect.friend_countries": "Friends' countries (totals only)",
+    "settings.friend_countries_desc": "Once a day, counts how many friends list each country, to cross-check the timezone. Only the totals are stored.",
+    "settings.hidden_note": "Play while appearing offline is found by comparing library playtime with the times a profile showed as offline. It needs the library to be collected.",
   };
 
   const TR = {
@@ -482,6 +527,51 @@
     "settings.database_desc": "Göreli yollar ayar dosyasının bulunduğu klasöre göredir. Mevcut veritabanı taşınmaz.",
     "settings.log_level": "Günlük ayrıntısı", "settings.log_level_desc": "tracker.log dosyasına ne kadar ayrıntı yazılacağı. Bir sorunu bildirirken DEBUG işe yarar.",
     "settings.no_tzdata": "Bu sistemde adlandırılmış saat dilimleri yok. Kullanmak için tzdata paketini kurun (pip install tzdata).",
+
+    // v3.2
+    "kind.together": "Birlikte oynama", "kind.hidden": "Çevrimdışı görünürken oynama", "kind.gap": "Takip yok",
+    "event.together": "{name} ile birlikte {game} oynamaya başladı (aynı {basis})",
+    "event.hidden": "çevrimdışı görünürken {game} oynadı, yaklaşık {d}",
+    "event.gap_stopped": "Araç {d} boyunca çalışmadı. Bu süre çevrimdışı değil, bilinmiyor olarak tutuldu.",
+    "event.gap_paused": "Takip {d} boyunca durakladı (bilgisayar uykuda mıydı?). Bu süre çevrimdışı değil, bilinmiyor olarak tutuldu.",
+    "event.gap_unreachable": "Steam'e {d} boyunca ulaşılamadı. Bu süre çevrimdışı değil, bilinmiyor olarak tutuldu.",
+    "event.gap_unknown": "{d} boyunca veri yok. Bu süre çevrimdışı değil, bilinmiyor olarak tutuldu.",
+    "basis.lobby": "lobi", "basis.server": "sunucu",
+    "notify.together": "Birlikte oynama", "notify.hidden": "Çevrimdışı görünürken oynama",
+    "tile.together": "{names} ile birlikte oynuyor", "tile.hidden": "Çevrimdışı görünürken {game} oynadı, {ago}",
+    "tile.hidden_today": "{d} kadarı çevrimdışı görünürken",
+    "kpi.hidden": "Gizli oynama", "kpi.hidden_sub": "çevrimdışı görünürken, aktif sayıldı",
+    "kpi.untracked": "Takip edilmeyen", "kpi.untracked_sub": "bilinmiyor, asla çevrimdışı sayılmaz",
+    "chart.strips": "Gün gün", "chart.strips_sub": "Son {n} günün her anı, o andaki durumuyla. Saat: {clock}.",
+    "chart.strips_foot": "Gizli oynama kütüphanedeki oynama süresi ve başarım saatlerinden tahmin edilir; başlangıç ve bitişi yaklaşıktır. Boş alan henüz veri olmadığını gösterir.",
+    "legend.offline": "Çevrimdışı", "legend.hidden": "Çevrimdışı görünürken oynadı (tahmini)", "legend.untracked": "Takip yok (bilinmiyor)",
+    "legend.hidden_short": "Çevrimdışı görünürken",
+    "strip.game": "Oyunda", "strip.online": "Çevrimiçi", "strip.idle": "Uzakta ya da uykuda", "strip.offline": "Çevrimdışı",
+    "strip.hidden": "Çevrimdışı görünürken oynadı", "strip.untracked": "Takip yok", "strip.estimated": "kütüphane oynama süresinden tahmin",
+    "reason.stopped": "Araç çalışmıyordu", "reason.paused": "Takip durakladı (bilgisayar uykuda mıydı?)",
+    "reason.unreachable": "Steam'e ulaşılamadı", "reason.unknown": "Bu süre için veri yok",
+    "chart.untracked_part": "takip yok", "rhythm.open_start": "öncesinde araç kapalıydı: daha erken gelmiş olabilir",
+    "rhythm.open_end": "sonrasında araç kapalıydı: daha geç çıkmış olabilir",
+    "rhythm.legend_open": "Noktalı uç: araç orada kapalıydı", "rhythm.legend_gap": "Takip yok",
+    "chart.together": "Birlikte oynadıkları", "chart.together_sub": "Bu dönemde takip edilen diğer profillerle",
+    "together.confirmed": "Aynı lobi ya da sunucu", "together.likely": "Arkadaş, aynı oyunda",
+    "together.sessions": "{n} oturum, sonuncusu {ago}", "together.sessions_one": "1 oturum, {ago}", "together.mostly": "çoğunlukla {game}",
+    "together.now": "{n} oturum, şu an birlikte oynuyorlar", "rhythm.live": "hâlâ çevrimiçi",
+    "together.foot": "Aynı lobi ya da sunucu: Steam ikisini aynı anda orada gösterdi. Arkadaş, aynı oyunda: iki arkadaş en az 20 dakika aynı anda aynı oyunu oynadı.",
+    "chart.friends": "Arkadaşlarının ülkeleri", "chart.friends_sub": "{total} arkadaştan {n} tanesi profilinde ülke gösteriyor",
+    "chart.friends_foot": "Yalnızca bu toplamlar saklanır; tek tek arkadaşlar hakkında hiçbir şey kaydedilmez.", "friends.other": "Diğer ülkeler",
+    "tz.src.friends": "Arkadaşlık saatleri", "tz.unit.friends": "arkadaşlık",
+    "tz.checks": "Çapraz kontroller", "tz.check_profile": "Profildeki konum", "tz.check_friends": "Arkadaşlarının çoğu",
+    "tz.check_friends_val": "{country}, arkadaşların {share} kadarı", "tz.check_yes": "uyuyor", "tz.check_no": "uymuyor", "tz.check_unset": "belirtilmemiş",
+    "tz.basis_friends": "Etkinliği, arkadaşlarının çoğunun bulunduğu yere uyuyor: {country} (ülkesi görünen arkadaşların {share} kadarı).",
+    "facts.friend_countries": "Arkadaş ülkeleri", "facts.friend_countries_val": "{share} {country} (ülkesi görünen {n} kişi)",
+    "facts.hidden": "Gizli oynama", "facts.untracked": "Takip edilmeyen",
+    "compare.hidden": "Gizli oynama", "compare.together": "Kim kiminle oynuyor",
+    "compare.together_sub": "Aynı lobide ya da sunucuda görülen takip edilen profiller ya da aynı anda aynı oyunu oynayan arkadaşlar",
+    "compare.together_none": "Bu dönemde takip edilen iki profil birlikte oynamadı.",
+    "collect.friend_countries": "Arkadaşların ülkeleri (yalnızca toplamlar)",
+    "settings.friend_countries_desc": "Günde bir kez, arkadaşlardan kaçının hangi ülkeyi gösterdiğini sayar; saat dilimini doğrulamak için. Yalnızca toplamlar saklanır.",
+    "settings.hidden_note": "Çevrimdışı görünürken oynama, kütüphanedeki oynama süresi profilin çevrimdışı göründüğü saatlerle karşılaştırılarak bulunur. Kütüphanenin toplanması gerekir.",
   };
 
   const DICTS = { en: EN, tr: TR };
@@ -716,9 +806,21 @@
     [/^Steam API reachable again$/, () => "Steam API'ye yeniden ulaşılabiliyor"],
   ];
 
-  I18N.eventText = function (kind, text) {
+  I18N.eventText = function (kind, text, data) {
     text = text || "";
+    data = data || {};
     let m;
+    if (kind === "gap" && data.end > data.start) {
+      const key = `event.gap_${data.reason || "unknown"}`;
+      return I18N.t(I18N.has(key) ? key : "event.gap_unknown", { d: F.duration(data.end - data.start) });
+    }
+    if (kind === "together" && data.with_name) {
+      const basis = I18N.has(`basis.${data.basis}`) ? I18N.t(`basis.${data.basis}`) : data.basis || "";
+      return I18N.t("event.together", { game: data.game || "", name: data.with_name, basis });
+    }
+    if (kind === "hidden" && data.end > data.start) {
+      return I18N.t("event.hidden", { game: data.game || "", d: F.duration(data.end - data.start) });
+    }
     if (kind === "play") {
       if ((m = text.match(/^(.*) \(already playing\)$/))) return I18N.t("event.play_already", { game: m[1] });
       return I18N.t("event.play", { game: text });

@@ -17,6 +17,8 @@ from .steam_api import SteamAPIError, SteamClient
 logger = logging.getLogger(__name__)
 
 PLAYTIME_EVENT_MIN = 5  # minutes; smaller library playtime deltas are logged but not announced
+FRIEND_COUNTRY_LIMIT = 500  # friends looked up for the country counts (5 requests of 100)
+FRIEND_COUNTRY_EVERY = 86400  # seconds between friend-country refreshes
 
 
 # --------------------------------------------------------------------------- #
@@ -81,6 +83,30 @@ def normalize_library(response: dict[str, Any] | None) -> dict[str, Any]:
             1 if g.get("has_community_visible_stats") else 0,
         ]
     return {"private": False, "count": int(response.get("game_count") or len(games)), "games": games}
+
+
+def count_friend_countries(summaries: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Aggregate counts only: how many friends list each country (and, for countries with
+    several timezones, each state/province). Nothing about the individual friends is kept."""
+    from .analysis.geo import REGION_ZONES
+
+    countries: dict[str, int] = {}
+    regions: dict[str, int] = {}
+    for data in summaries.values():
+        country = str(data.get("loccountrycode") or "").upper()
+        if not country:
+            continue
+        countries[country] = countries.get(country, 0) + 1
+        state = str(data.get("locstatecode") or "").upper()
+        if state and (country, state) in REGION_ZONES:
+            key = f"{country}-{state}"
+            regions[key] = regions.get(key, 0) + 1
+    return {
+        "checked": len(summaries),
+        "with_country": sum(countries.values()),
+        "countries": dict(sorted(countries.items(), key=lambda kv: (-kv[1], kv[0]))),
+        "regions": dict(sorted(regions.items(), key=lambda kv: (-kv[1], kv[0]))[:40]),
+    }
 
 
 def last_played_points(library: dict[str, Any]) -> list[tuple[str, float]]:
@@ -228,6 +254,22 @@ class DeepCollector:
         self.db.put_snapshot(steamid, "friends", current, now)
         return current
 
+    def refresh_friend_countries(self, steamid: str, now: float, *, force: bool = False) -> dict[str, Any] | None:
+        """Country counts of the friend list, refreshed at most once a day."""
+        current = self.db.get_snapshot(steamid, "friend_countries")
+        if current and not force and now - current[1] < FRIEND_COUNTRY_EVERY:
+            return current[0]
+        friends = self.db.get_snapshot(steamid, "friends")
+        if not friends or friends[0].get("private") or not friends[0].get("friends"):
+            return current[0] if current else None
+        # newest friendships first: they say most about where the person is now
+        ordered = sorted(friends[0]["friends"].items(), key=lambda kv: kv[1] or 0, reverse=True)
+        ids = [sid for sid, _since in ordered[:FRIEND_COUNTRY_LIMIT]]
+        counts = count_friend_countries(self.client.player_summaries(ids))
+        counts["friends"] = len(friends[0]["friends"])
+        self.db.put_snapshot(steamid, "friend_countries", counts, now)
+        return counts
+
     def _names(self, steamids: list[str]) -> dict[str, str]:
         if not steamids:
             return {}
@@ -270,12 +312,18 @@ class DeepCollector:
                     )
                     self._event(DeepEvent(steamid, "library", text, data={"appids": new_apps[:50]}), now)
                 changed: list[tuple[int, int]] = []
+                first_play: list[tuple[int, int]] = []
+                since_last = now - previous[1] if previous else float("inf")
                 queue = self.queues.setdefault(steamid, [])
                 for appid, entry in games.items():
                     before = old_games.get(appid)
                     before_minutes = int(before[1]) if before else 0
                     if entry[1] != before_minutes:
                         changed.append((int(appid), entry[1]))
+                        # First play of a game: record the zero it started from, so the
+                        # first session can be measured like any later one.
+                        if before_minutes == 0 and (before is not None or entry[1] * 60 <= since_last + 7200):
+                            first_play.append((int(appid), 0))
                         delta = entry[1] - before_minutes
                         if before is not None and delta >= PLAYTIME_EVENT_MIN:
                             self._event(
@@ -290,8 +338,12 @@ class DeepCollector:
                     last_changed = not before or int(before[3] or 0) != int(entry[3] or 0)
                     if entry[8] and last_changed and int(entry[3] or 0) > 0 and int(appid) not in queue:
                         queue.append(int(appid))
+                if first_play and previous:
+                    self.db.log_playtime(steamid, first_play, previous[1])
                 if changed:
                     self.db.log_playtime(steamid, changed, now)
+            # Every successful read is a reference point: playtime unchanged since then.
+            self.db.log_library_check(steamid, now)
         self.db.put_snapshot(steamid, "library", current, now)
         return current
 

@@ -192,6 +192,16 @@ class Player:
     def presence_key(self) -> tuple[int, str | None, str | None]:
         return (int(self.state), self.game_key, self.client)
 
+    @property
+    def lobby_id(self) -> str | None:
+        """Steam lobby the player is in (only while in game, and only for some games)."""
+        return _id_or_none(self.raw.get("lobbysteamid")) if self.in_game else None
+
+    @property
+    def server_id(self) -> str | None:
+        """Game server the player is connected to (SteamID of the server, not an address)."""
+        return _id_or_none(self.raw.get("gameserversteamid")) if self.in_game else None
+
     # -- profile ---------------------------------------------------------- #
     @property
     def country(self) -> str | None:
@@ -208,6 +218,11 @@ class Player:
     @property
     def last_logoff(self) -> int | None:
         return _int_or_none(self.raw.get("lastlogoff"))
+
+
+def _id_or_none(value: Any) -> str | None:
+    text = str(value).strip() if value is not None else ""
+    return text if text and text.strip("0") else None
 
 
 # Fields compared between polls to detect profile edits, with display labels.

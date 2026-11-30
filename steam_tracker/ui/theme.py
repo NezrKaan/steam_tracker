@@ -46,6 +46,9 @@ THEME = Theme(
         "tag.info": "dim",
         "tag.new": "cyan",
         "tag.started": "dim",
+        "tag.together": "magenta",
+        "tag.hidden": "green",
+        "tag.gap": "dim",
     }
 )
 
@@ -65,6 +68,9 @@ TAGS = {
     "info": "INFO",
     "new": "TRACK",
     "started": "START",
+    "together": "TOGETHER",
+    "hidden": "HIDDEN",
+    "gap": "NO DATA",
 }
 
 DOT = "●"

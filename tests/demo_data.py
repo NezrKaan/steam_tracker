@@ -57,13 +57,160 @@ DEMO_PLAYERS = [
 ]
 
 
+# Aggregate friend-country counts per demo player (what the tracker stores: totals only).
+FRIEND_COUNTRIES = {
+    "Kestrel": {"TR": 84, "DE": 9, "NL": 4, "US": 3, "AZ": 3},
+    "mira.exe": {"DE": 31, "AT": 6, "PL": 4, "TR": 2},
+    "Brickwall": {"US": 118, "CA": 14, "GB": 6, "MX": 3},
+    "QuietFox": {"BR": 22, "PT": 3, "AR": 2},
+    "nocturne": {"TR": 51, "AZ": 4, "DE": 2},
+}
+BRICKWALL_REGIONS = {"US-NY": 41, "US-FL": 17, "US-PA": 12, "US-TX": 9, "US-CA": 6}
+LOBBY = "109775241500000042"  # shared lobby of Kestrel and nocturne in the demo
+
+
 def build_demo(path: Path, now: float, days: int = 21, seed: int = 4) -> tuple[TrackerConfig, Database]:
     db = Database(path).connect()
     for idx, player in enumerate(DEMO_PLAYERS):
         _populate(db, player, now, days, random.Random(seed + idx))
+    _story(db, now, days, random.Random(seed + 99))
     config = TrackerConfig(api_key="0" * 32, target_users=[p.steamid for p in DEMO_PLAYERS], database_path=str(path))
     config._path = path.parent / "config.json"
     return config, db
+
+
+def _set_presence(db: Database, sid: str, a: float, b: float, state: int, game: int | None) -> None:
+    """Make [a, b] one presence row (the rows around it are trimmed)."""
+    conn = db.conn
+    rows = conn.execute(
+        "SELECT id, state, game_id, game_name, client, started_at, ended_at FROM presence "
+        "WHERE steamid = ? AND ended_at > ? AND started_at < ?", (sid, a, b)).fetchall()
+    for r in rows:
+        rid, st, gid, gname, client, s0, e0 = r
+        conn.execute("DELETE FROM presence WHERE id = ?", (rid,))
+        if s0 < a:
+            conn.execute("INSERT INTO presence (steamid, state, game_id, game_name, client, started_at, ended_at, is_open) "
+                         "VALUES (?, ?, ?, ?, ?, ?, ?, 0)", (sid, st, gid, gname, client, s0, a))
+        if e0 > b:
+            conn.execute("INSERT INTO presence (steamid, state, game_id, game_name, client, started_at, ended_at, is_open) "
+                         "VALUES (?, ?, ?, ?, ?, ?, ?, 0)", (sid, st, gid, gname, client, b, e0))
+    if state >= 0:
+        conn.execute("INSERT INTO presence (steamid, state, game_id, game_name, client, started_at, ended_at, is_open) "
+                     "VALUES (?, ?, ?, ?, ?, ?, ?, 0)",
+                     (sid, state, str(game) if game else None, GAMES.get(game) if game else None,
+                      "desktop" if state else None, a, b))
+
+
+def _story(db: Database, now: float, days: int, rng: random.Random) -> None:
+    """Tracker downtime, play while appearing offline, two friends playing together, and
+    the friends' country counts, on top of the synthetic presence."""
+    by_name = {p.name: p for p in DEMO_PLAYERS}
+    day0 = (now // DAY) * DAY  # today 00:00 UTC
+    first = now - days * DAY
+
+    # -- tracker downtime: never offline, just unknown ---------------------------------
+    gaps = [
+        (day0 - 9 * DAY + 2 * HOUR, day0 - 8 * DAY + 9 * HOUR, "stopped"),
+        (day0 - 3 * DAY + 9 * HOUR, day0 - 3 * DAY + 13 * HOUR, "stopped"),
+        (day0 - 5 * DAY + 14 * HOUR, day0 - 5 * DAY + 14 * HOUR + 40 * 60, "unreachable"),
+    ]
+    for a, b, _reason in gaps:
+        for p in DEMO_PLAYERS:
+            _set_presence(db, p.steamid, a, b, -1, None)
+    stopped = sorted((a, b) for a, b, r in gaps if r == "stopped")
+    t = first
+    for a, b in stopped:
+        db.conn.execute("INSERT INTO tracker_runs (started_at, last_beat, ended_at) VALUES (?, ?, ?)", (t, a, a))
+        t = b
+    db.conn.execute("INSERT INTO tracker_runs (started_at, last_beat, ended_at) VALUES (?, ?, ?)", (t, now - 20, now - 20))
+    texts = {"stopped": "Tracker was not running for {d} · counted as unknown",
+             "unreachable": "Steam was unreachable for {d} · counted as unknown"}
+    for a, b, reason in gaps:
+        hours, rem = divmod(int(b - a), 3600)
+        d = f"{hours}h {rem // 60:02d}m" if hours else f"{rem // 60}m"
+        db.add_event("", "gap", texts[reason].format(d=d), b, {"start": a, "end": b, "reason": reason})
+
+    # -- two friends in the same lobby -------------------------------------------------
+    kes, noc = by_name["Kestrel"], by_name["nocturne"]
+    for back, lobby in ((2, True), (5, True), (7, False), (11, True)):
+        a = day0 - back * DAY + 18 * HOUR + rng.randint(0, 20) * 60
+        b = a + rng.randint(85, 130) * 60
+        for p in (kes, noc):
+            _set_presence(db, p.steamid, a, b, 1, 730)
+        if lobby:
+            for p in (kes, noc):
+                db.conn.execute(
+                    "INSERT INTO lobby_sightings (steamid, lobby_id, server_id, game_id, game_name, first_seen, last_seen) "
+                    "VALUES (?, ?, NULL, '730', 'Counter-Strike 2', ?, ?)", (p.steamid, LOBBY, a + 60, b - 30))
+            db.add_event(kes.steamid, "together", "Playing Counter-Strike 2 together with nocturne (same lobby)", a + 60,
+                         {"with": noc.steamid, "with_name": noc.name, "game": "Counter-Strike 2", "basis": "lobby"})
+            db.add_event(noc.steamid, "together", "Playing Counter-Strike 2 together with Kestrel (same lobby)", a + 60,
+                         {"with": kes.steamid, "with_name": kes.name, "game": "Counter-Strike 2", "basis": "lobby"})
+    for me, other in ((kes, noc), (noc, kes)):
+        snap = db.get_snapshot(me.steamid, "friends")
+        friends = dict(snap[0]["friends"]) if snap else {}
+        friends[other.steamid] = int(now - 400 * DAY)
+        db.put_snapshot(me.steamid, "friends", {"private": False, "friends": friends}, now - 900)
+
+    # -- Kestrel plays Rust late at night while appearing offline ---------------------
+    hidden: list[tuple[float, float, int]] = []
+    starts = [day0 - back * DAY + 20 * HOUR + 15 * 60 for back in (6, 4)] + [now - 5.3 * HOUR]
+    for a in starts:
+        b = a + rng.randint(110, 150) * 60
+        _set_presence(db, kes.steamid, a - 20 * 60, b + 25 * 60, 0, None)
+        hidden.append((a, b, 252490))
+    a, b, appid = hidden[1]
+    db.add_activity_points(kes.steamid, "achievement", [(f"{appid}:NIGHT_RAID", a + 0.6 * (b - a))])
+    db.add_activity_points(kes.steamid, "last_played", [(f"{appid}:{int(b)}", float(int(b)))])
+    db.add_event(kes.steamid, "hidden", "Played Rust while appearing offline · about 2h 20m", b + 30 * 60,
+                 {"game": "Rust", "appid": appid, "start": a, "end": b, "evidence": ["playtime"]})
+
+    # -- library reads every 30 minutes while the tracker ran -------------------------
+    down = [(a, b) for a, b, _ in gaps]
+    for p in DEMO_PLAYERS:
+        _library_log(db, p.steamid, first, now, down, hidden if p is kes else [])
+
+    # -- friends' countries (counts only) ----------------------------------------------
+    for p in DEMO_PLAYERS:
+        countries = FRIEND_COUNTRIES[p.name]
+        data = {"checked": sum(countries.values()) + 17, "with_country": sum(countries.values()),
+                "countries": countries, "regions": BRICKWALL_REGIONS if p.name == "Brickwall" else {},
+                "friends": p.friends}
+        db.put_snapshot(p.steamid, "friend_countries", data, now - 3 * HOUR)
+
+
+def _library_log(db: Database, sid: str, start: float, now: float, down: list, hidden: list) -> None:
+    """Library checks and playtime samples as the tracker would have recorded them: Steam
+    counts visible and hidden play alike."""
+    rows = db.conn.execute(
+        "SELECT game_id, started_at, ended_at FROM presence WHERE steamid = ? AND state != 0 AND game_id IS NOT NULL",
+        (sid,)).fetchall()
+    played: dict[int, list[tuple[float, float]]] = {}
+    for gid, a, b in rows:
+        played.setdefault(int(gid), []).append((a, b))
+    for a, b, appid in hidden:
+        played.setdefault(appid, []).append((a, b))
+    lib = db.get_snapshot(sid, "library")
+    base = {int(k): int(v[1]) for k, v in (lib[0]["games"] if lib else {}).items()}
+
+    def minutes(appid: int, t: float) -> int:
+        secs = sum(max(0.0, min(b, t) - a) for a, b in played.get(appid, []))
+        return max(0, base.get(appid, 0) - int(sum(b - a for a, b in played.get(appid, [])) // 60)) + int(secs // 60)
+
+    last: dict[int, int] = {}
+    t = start + 600
+    while t < now:
+        if not any(a <= t <= b for a, b in down):
+            db.log_library_check(sid, t)
+            changed = []
+            for appid in played:
+                m = minutes(appid, t)
+                if last.get(appid) != m:
+                    changed.append((appid, m))
+                    last[appid] = m
+            if changed:
+                db.log_playtime(sid, changed, t)
+        t += 1800
 
 
 def _populate(db: Database, player: DemoPlayer, now: float, days: int, rng: random.Random) -> None:
@@ -160,7 +307,8 @@ def _populate(db: Database, player: DemoPlayer, now: float, days: int, rng: rand
     db.put_snapshot(sid, "level", {"level": player.level, "xp": player.level * 230, "xp_to_next": 120, "badges": player.level // 2}, now - 900)
     db.put_snapshot(sid, "bans", {"vac": bool(player.vac), "vac_count": player.vac, "game_bans": 0, "community": False,
                                   "economy": "none", "days_since_last": 412 if player.vac else 0}, now - 900)
-    db.put_snapshot(sid, "friends", {"private": False, "friends": {str(76561198200000000 + i): int(now - i * 9 * DAY) for i in range(player.friends)}}, now - 900)
+    evening = lambda i: int((now // DAY - i * 9) * DAY + ((rng.uniform(17, 24.5) - player.person.utc_offset) % 24) * HOUR)  # noqa: E731
+    db.put_snapshot(sid, "friends", {"private": False, "friends": {str(76561198200000000 + i): evening(i) for i in range(player.friends)}}, now - 900)
     db.add_event(sid, "level", f"Level {player.level - 1} → {player.level}", now - 2.2 * DAY)
     db.add_event(sid, "friends", "Added friend Lumen", now - 1.4 * DAY, {"change": "added"})
     db.add_event(sid, "playtime", f"+2h 10m in {GAMES[player.games[0]]}", now - 0.8 * DAY)

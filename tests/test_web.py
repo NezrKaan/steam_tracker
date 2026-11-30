@@ -235,6 +235,29 @@ def test_profile_report_in_both_languages(env):
     assert client.get("/api/profile/76561190000000000")[0] == 404
 
 
+def test_profile_shows_hidden_play_gaps_partners_and_friends(env):
+    client, *_ = env
+    _, data, _ = client.get(f"/api/profile/{KESTREL}?lang=en")
+    k, charts = data["kpis"], data["charts"]
+    assert k["hidden_total"] >= 3 * 3600 and k["untracked_total"] >= 30 * 3600
+    assert data["coverage"]["hidden"] and all(h["game"] == "Rust" for h in data["coverage"]["hidden"])
+    assert {g["reason"] for g in data["coverage"]["gaps"]} == {"stopped", "unreachable"}
+    # day-by-day strips: hidden play and untracked time are their own kinds, never "offline"
+    kinds = {seg[2] for day in charts["strips"] for seg in day["segments"]}
+    assert {"hidden", "untracked", "offline", "game"} <= kinds
+    assert all(0 <= seg[0] < seg[1] <= 1440 for day in charts["strips"] for seg in day["segments"])
+    assert any(d["hidden"] > 0 for d in charts["daily"]) and any(d["untracked"] > 0 for d in charts["daily"])
+    assert any(x["gaps"] for x in charts["rhythm"])
+    assert charts["together"][0]["name"] == "nocturne" and charts["together"][0]["basis"] == "confirmed"
+    assert charts["friend_countries"]["items"][0]["code"] == "TR"
+    assert data["timezone"]["friends"]["country"] == "TR" and data["timezone"]["friends"]["match"] is True
+    assert {"hidden", "untracked", "together", "friend_countries"} <= {i["id"] for i in data["insights"]}
+    # Brickwall shows no country; most of his friends are in the US
+    _, brick, _ = client.get("/api/profile/76561198100000003?lang=tr")
+    assert brick["timezone"]["corroboration"] == "friends" and brick["timezone"]["label"] == "UTC-5"
+    assert "arkadaş" in next(i["text"] for i in brick["insights"] if i["id"] == "timezone")
+
+
 def test_lookup_untracked_profile(env):
     client, *_ = env
     status, data, _ = client.get("/api/lookup?q=sable&lang=en")
@@ -262,6 +285,22 @@ def test_compare(env):
     assert status == 200 and len(data["rows"]) == len(DEMO_PLAYERS)
     row = next(r for r in data["rows"] if r["steamid"] == KESTREL)
     assert row["online_per_day"] > 0 and len(row["hourly"]) == 24 and row["tz"]["label"] == "UTC+3"
+    assert row["hidden_total"] > 0
+    pair = data["pairs"][0]
+    assert {pair["a"], pair["b"]} == {KESTREL, "76561198100000005"} and pair["basis"] == "confirmed"
+
+
+def test_history_shows_gaps_once_and_together_once(env):
+    client, *_ = env
+    _, data, _ = client.get("/api/history?kinds=gap,together,hidden&since=30d&limit=200")
+    by_kind = {}
+    for item in data["items"]:
+        by_kind.setdefault(item["kind"], []).append(item)
+    assert len(by_kind["gap"]) == 3 and all(i["data"]["reason"] in ("stopped", "unreachable") for i in by_kind["gap"])
+    assert len(by_kind["together"]) == 3  # three lobby evenings, each shown once across profiles
+    assert by_kind["hidden"][0]["data"]["game"] == "Rust"
+    _, mine, _ = client.get(f"/api/history?kinds=gap&steamid={KESTREL}")
+    assert len(mine["items"]) == 3  # tracker-wide gaps belong to every profile's history
 
 
 def test_export_csv_zip_and_json(env):

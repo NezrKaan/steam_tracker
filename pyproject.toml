@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "steam-tracker"
-version = "3.1.0"
+version = "3.2.0"
 description = "Web app and CLI for presence monitoring and activity analysis (incl. timezone estimation) of public Steam profiles."
 readme = "README.md"
 requires-python = ">=3.10"

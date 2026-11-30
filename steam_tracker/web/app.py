@@ -11,10 +11,11 @@ from pathlib import Path
 from typing import Any
 
 from .. import fmt
-from ..analysis.timezone import TimezoneEstimate, estimate_timezone
+from ..analysis.timezone import TimezoneEstimate
 from ..config import TrackerConfig
 from ..database import Database
 from ..engine import TZ_HISTORY_DAYS, Tracker, TrackerEvent
+from ..evidence import LOOKBACK, detect_hidden, gather
 from ..lock import TrackerLocked
 from ..notifiers import NotificationManager
 from ..steam_api import InvalidAPIKey, SteamClient
@@ -168,7 +169,9 @@ class EngineController:
             )
             views = [view_to_json(v, v.avatar) for v in tracker.views()]
         else:
-            views = db_views(self.app.db, list(self.app.config.target_users), tz_for=self.app.timezone_for)
+            views = db_views(
+                self.app.db, list(self.app.config.target_users), tz_for=self.app.timezone_for, hidden_for=self.app.hidden_today
+            )
         return {"status": status, "profiles": views, "events": events[::-1]}
 
 
@@ -237,20 +240,35 @@ class WebApp:
             self._cache.clear()
         self.engine.apply_config(old, new)
 
-    def timezone_for(self, steamid: str, country: str | None) -> TimezoneEstimate | None:
+    def timezone_for(self, steamid: str, country: str | None, region: str | None = None) -> TimezoneEstimate | None:
         """Timezone estimate from stored data, cached for 15 minutes (used while tracking is off)."""
-        key = ("tz", steamid, country)
+        key = ("tz", steamid, country, region)
         cached = self.cache_get(key, ttl=900)
         if cached is not None:
             return cached or None
         now = time.time()
-        rows = self.db.presence(steamid, since=now - TZ_HISTORY_DAYS * 86400)
-        points: dict[str, list[float]] = {}
-        for source, at in self.db.activity_points(steamid):
-            points.setdefault("achievements" if source == "achievement" else source, []).append(at)
-        estimate = estimate_timezone(rows, points, country=country, iterations=60) if rows or points else None
+        ev = gather(
+            self.db, steamid, since=now - TZ_HISTORY_DAYS * 86400, until=now, country=country, region=region, gaps=False
+        )
+        estimate = ev.estimate(iterations=60) if ev.rows or ev.points else None
         self.cache_put(key, estimate or False)
         return estimate
+
+    def hidden_today(self, steamid: str) -> tuple[float, dict[str, Any] | None]:
+        """Seconds played today while appearing offline, and the latest such play (cached)."""
+        key = ("hidden", steamid)
+        cached = self.cache_get(key, ttl=300)
+        if cached is not None:
+            return cached
+        now = time.time()
+        start = fmt.day_start(now)
+        rows = self.db.presence(steamid, since=start - 86400 - LOOKBACK)
+        hidden = detect_hidden(self.db, steamid, rows, start - 86400)
+        today = sum(max(0.0, min(h.end, now) - max(h.start, start)) for h in hidden)
+        last = max(hidden, key=lambda h: h.end) if hidden else None
+        value = (today, {"game": last.game, "start": last.start, "end": last.end, "strong": last.strong} if last else None)
+        self.cache_put(key, value)
+        return value
 
     def client(self) -> SteamClient | None:
         return self.client_factory(self.config.api_key) if self.config.api_key else None

@@ -278,3 +278,95 @@ def test_dashboard_renders_hostile_names(env):
         text = console.export_text()
         assert "[/] evil [bold]" in text or width < 80
         assert "STEAM TRACKER" in text
+
+
+# --------------------------------------------------------------------------- #
+# v3.2: tracker downtime is unknown time; play while appearing offline
+# --------------------------------------------------------------------------- #
+def gap_events(db):
+    return [e for e in db.events(kinds=["gap"])]
+
+
+def test_restart_after_downtime_records_a_gap(env):
+    config, db, steam, clock, tracker = env
+    steam.set(summary(A, state=1), summary(B, state=0))
+    tracker.poll()
+    clock.advance(30)
+    tracker.poll()
+    tracker.stop_run()
+    stopped_at = clock.now
+    assert db.runs() == [(stopped_at - 30, stopped_at)]
+
+    clock.advance(5 * 3600)  # the tracker was off for five hours
+    tracker2 = Tracker(config, db, steam, clock=clock)
+    tracker2.poll()
+    gaps = gap_events(db)
+    assert len(gaps) == 1 and gaps[0]["data"] == {"start": stopped_at, "end": clock.now, "reason": "stopped"}
+    assert gaps[0]["steamid"] == "" and "counted as unknown" in gaps[0]["summary"]
+    # shown in every profile's history, and never written as offline
+    assert len(db.events(A, kinds=["gap"])) == 1 and len(db.events(B, kinds=["gap"])) == 1
+    rows = db.presence(A)
+    assert len(rows) == 2 and rows[0].ended_at == stopped_at and rows[1].started_at == clock.now
+
+
+def test_short_restart_is_not_a_gap(env):
+    config, db, steam, clock, tracker = env
+    steam.set(summary(A), summary(B, state=0))
+    tracker.poll()
+    tracker.stop_run()
+    clock.advance(60)
+    Tracker(config, db, steam, clock=clock).poll()
+    assert gap_events(db) == []
+
+
+def test_sleeping_computer_and_steam_outage_are_gaps(env):
+    _config, db, steam, clock, tracker = env
+    steam.set(summary(A), summary(B, state=0))
+    tracker.poll()
+    clock.advance(2 * 3600)  # laptop lid closed: no polls at all
+    tracker.poll()
+    assert gap_events(db)[0]["data"]["reason"] == "paused"
+
+    clock.advance(30)
+    steam.fail_next = 30
+    for _ in range(30):  # Steam down for a quarter of an hour
+        clock.advance(30)
+        assert tracker.poll() is False
+    clock.advance(30)
+    assert tracker.poll() is True
+    latest = gap_events(db)[0]
+    assert latest["data"]["reason"] == "unreachable" and latest["data"]["end"] - latest["data"]["start"] >= 900
+    assert [e.kind for e in tracker.events][-1] == "gap"
+
+
+def test_hidden_play_is_detected_and_counted_today(tmp_path):
+    config = TrackerConfig(api_key="x" * 32, target_users=[A], poll_interval=30, deep_refresh_minutes=30)
+    db = Database(tmp_path / "h.db").connect()
+    steam, clock = FakeSteam(), FakeClock(1_767_600_000.0)  # 2026-01-05 08:00 UTC
+    tracker = Tracker(config, db, steam, clock=clock, estimate_iterations=10)
+    steam.set(summary(A, state=0))  # appears offline the whole time
+    game = {"appid": 252490, "name": "Rust", "playtime_forever": 6000, "rtime_last_played": 1_767_000_000,
+            "has_community_visible_stats": False}
+    steam.library[A] = {"game_count": 1, "games": [game]}
+    tracker.poll()
+    clock.advance(10)
+    tracker.background(deadline=clock.now + 100)  # first library read: the baseline
+    # Watched for 2.5 h without play first: right after a start, unexplained playtime could
+    # still come from before tracking began, so it is never called hidden play.
+    for step in range(1, 10):
+        for _ in range(60):
+            clock.advance(30)
+            tracker.poll()
+        if step > 5:  # then each half hour the playtime grows by 30 minutes
+            game["playtime_forever"] += 30
+        tracker.background(deadline=clock.now + 100)
+    assert len(db.library_checks(A)) == 10
+    hidden = [e for e in tracker.events if e.kind == "hidden"]
+    assert len(hidden) == 1 and "Rust" in hidden[0].text
+    view = tracker.views()[0]
+    assert view.hidden_today >= 100 * 60 and view.today_online == view.hidden_today
+    assert view.hidden_last["game"] == "Rust"
+    # a restart does not announce it again
+    Tracker(config, db, steam, clock=clock).poll()
+    assert len(db.events(A, kinds=["hidden"])) == 1
+    db.close()

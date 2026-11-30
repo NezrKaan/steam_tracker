@@ -87,3 +87,55 @@ def test_local_profile_rotation_and_geo():
     assert "Rusya (Moskova)" in geo.regions_for_offset(3, EPOCH, lang="tr")
     assert geo.country_name("DE", "tr") == "Almanya"
     assert len(TEMPLATE) == 24
+
+
+# --------------------------------------------------------------------------- #
+# v3.2: friendship times, state/province, friends' countries
+# --------------------------------------------------------------------------- #
+def test_friendship_times_are_a_weak_extra_source():
+    rows = presence_rows(Person(-5), 14, seed=21)
+    friends = activity_points(Person(-5), 120, seed=8)
+    est = estimate_timezone(rows, {"friends": friends}, iterations=40)
+    source = next(s for s in est.sources if s.key == "friends")
+    assert source.usable and circ_dist(source.best, -5) <= 1
+    assert circ_dist(est.offset, -5) <= 1
+
+
+def test_region_narrows_a_country_with_several_zones():
+    rows = presence_rows(Person(-8), 14, seed=13)
+    est = estimate_timezone(rows, country="US", region="WA", iterations=60)
+    assert est.region == "WA" and est.country_offsets == [-8.0]  # January: PST
+    assert est.country_match is True and est.corroboration == "region"
+    assert est.local_offset == -8 and "Washington" in est.basis
+    # the whole US spans UTC-5 ... UTC-10, but New York alone does not fit a European day
+    european = presence_rows(Person(1), 14, seed=13)
+    assert estimate_timezone(european, country="US", region="NY", iterations=60).country_match is False
+    assert geo.region_offsets("US", "TX", EPOCH) == [-7.0, -6.0]
+    assert geo.region_offsets("US", "ZZ", EPOCH) == [] and geo.region_offsets("TR", "34", EPOCH) == []
+
+
+def test_friends_countries_corroborate_when_the_profile_has_none():
+    rows = presence_rows(Person(-5), 14, seed=31)
+    mostly_us = {"countries": {"US": 40, "CA": 4, "GB": 2}, "regions": {"US-NY": 22, "US-FL": 6}}
+    est = estimate_timezone(rows, friend_countries=mostly_us, iterations=60)
+    assert est.country is None
+    assert est.friends_country == "US" and est.friends_total == 46 and est.friends_offsets == [-5.0]
+    assert est.friends_match is True and est.corroboration == "friends"
+    assert est.confidence == "high"  # 87% of friends in one country
+    assert "most friends" in est.basis
+
+    split = {"countries": {"US": 12, "BR": 9}, "regions": {}}  # 57%: enough to corroborate, not for "high"
+    est = estimate_timezone(rows, friend_countries=split, iterations=60)
+    assert est.corroboration == "friends" and est.confidence == "medium"
+
+    few = {"countries": {"US": 3}}
+    est = estimate_timezone(rows, friend_countries=few, iterations=60)
+    assert est.friends_country is None and est.corroboration is None
+
+
+def test_friends_can_stand_in_for_a_wrong_profile_country():
+    rows = presence_rows(Person(3), 14, seed=17)
+    est = estimate_timezone(rows, country="US", friend_countries={"countries": {"TR": 30, "DE": 3}}, iterations=60)
+    assert est.country_match is False and est.friends_match is True
+    assert est.corroboration == "friends" and est.local_offset == 3
+    assert "does not match" in est.basis
