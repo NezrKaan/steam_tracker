@@ -433,3 +433,49 @@ dialog.modal p { margin: 0 0 12px; }
 .findings li::before { content: ""; position: absolute; left: 2px; top: 0.6em; width: 6px; height: 6px; border-radius: 2px; background: var(--accent); }
 .findings li.warning::before { background: var(--critical); }
 @media (max-width: 480px) { .engine .state-text { display: none; } }
+
+/* ---------------------------------------------------------------- v3.2: hidden play, tracker gaps, playing together */
+/* Two textures, used nowhere else: 45° = estimated (played while appearing offline), 135° = unknown (not tracked). */
+:root {
+  --tex-hidden: repeating-linear-gradient(45deg, color-mix(in srgb, var(--st-ingame) 16%, var(--surface)) 0 2px, var(--st-ingame) 2px 4px);
+  --tex-unknown: repeating-linear-gradient(135deg, var(--surface) 0 2px, var(--axis) 2px 3.2px);
+  --offline-fill: color-mix(in srgb, var(--st-offline) 26%, var(--surface));
+}
+svg.chart .faded { opacity: .5; }
+svg.chart.strips .quiet { fill: var(--offline-fill) !important; }
+svg.chart .now-mark { stroke: var(--ink); stroke-width: 2; stroke-linecap: round; }
+svg.chart .seg-focus { fill: none; stroke: var(--ink); stroke-width: 1.5; pointer-events: none; }
+.legend .sw.tex-hidden { background: var(--tex-hidden); }
+.legend .sw.tex-unknown { background: var(--tex-unknown); box-shadow: inset 0 0 0 1px var(--hairline); }
+.legend .sw.offline-fill { background: var(--offline-fill); }
+.kind-together { background: var(--series-7) !important; }
+.kind-hidden { background: var(--tex-hidden) !important; }
+.kind-gap { background: var(--tex-unknown) !important; box-shadow: inset 0 0 0 1px var(--axis); }
+
+.tile-notes { display: grid; gap: 4px; font-size: 13px; color: var(--ink-2); margin-top: -4px; }
+.tile-note { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.tile-note > span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tile-note b { color: var(--ink); font-weight: 600; }
+.tile-note .sw { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+.tile-note .sw.together { background: var(--series-7); }
+.tile-note .sw.hidden { background: var(--tex-hidden); }
+
+.partners { display: grid; gap: 0; }
+.partner { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 14px; align-items: center; padding: 12px 0; border-top: 1px solid var(--hairline); }
+.partner:first-child { border-top: 0; padding-top: 2px; }
+.partner .who { font-weight: 600; font-size: 15px; }
+.partner .meta { color: var(--ink-2); font-size: 13px; }
+.partner .total { font-family: var(--font-display); font-size: 22px; font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
+.partner .track { grid-column: 1 / -1; height: 8px; border-radius: 4px; background: var(--surface-2); overflow: hidden; display: flex; gap: 2px; }
+.partner .track span { display: block; height: 100%; }
+.partner .track .confirmed { background: var(--series-7); }
+.partner .track .likely { background: color-mix(in srgb, var(--series-7) 40%, var(--surface)); }
+.basis { display: inline-block; padding: 1px 7px; border-radius: 4px; font-size: 12px; font-weight: 600; margin-left: 6px; vertical-align: 1px; }
+.basis.confirmed { background: color-mix(in srgb, var(--series-7) 16%, transparent); color: var(--series-7); }
+.basis.likely { background: var(--surface-2); color: var(--ink-2); }
+.checks { list-style: none; margin: 0 0 14px; padding: 0; display: grid; gap: 4px; font-size: 14px; }
+.checks li { display: grid; grid-template-columns: 18px 1fr; gap: 8px; align-items: baseline; }
+.checks .mark { font-weight: 700; text-align: center; }
+.checks .yes { color: var(--good); }
+.checks .no { color: var(--warning); }
+.checks .na { color: var(--ink-3); }

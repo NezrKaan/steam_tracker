@@ -22,9 +22,13 @@ from .analysis.activity import (
     summarize_presence,
     summarize_sessions,
 )
+from .analysis.hidden import HiddenPlay
 from .analysis.timezone import TimezoneEstimate, estimate_timezone
+from .analysis.together import Partner
 from .collectors import (
+    FRIEND_COUNTRY_LIMIT,
     achievement_candidates,
+    count_friend_countries,
     fetch_achievements,
     last_played_points,
     normalize_bans,
@@ -34,6 +38,7 @@ from .collectors import (
 )
 from .config import TrackerConfig
 from .database import Database, PresenceRow
+from .evidence import Gap, friend_times, gather, tracked_partners
 from .models import Player
 from .steam_api import InvalidAPIKey, SteamAPIError, SteamClient, TargetNotFound
 from .steamid import parse_target
@@ -59,7 +64,13 @@ class ReportData:
     library: dict[str, Any] | None = None
     library_summary: LibrarySummary | None = None
     achievements: dict[str, int] = field(default_factory=dict)
-    presence: list[PresenceRow] = field(default_factory=list)
+    presence: list[PresenceRow] = field(default_factory=list)  # with hidden play written in
+    observed: list[PresenceRow] = field(default_factory=list)  # as tracked
+    hidden: list[HiddenPlay] = field(default_factory=list)
+    gaps: list[Gap] = field(default_factory=list)
+    partners: list[Partner] = field(default_factory=list)
+    friend_countries: dict[str, Any] | None = None
+    since: float = 0.0
     activity: ActivitySummary | None = None
     sessions: SessionSummary | None = None
     grid: HourGrid | None = None
@@ -105,7 +116,7 @@ def build_report(
     now: float | None = None,
 ) -> ReportData:
     now = time.time() if now is None else now
-    report = ReportData(steamid=steamid, now=now)
+    report = ReportData(steamid=steamid, now=now, since=now - days * 86400)
     report.tracked = bool(config and steamid in config.target_users)
     step = progress or (lambda label, done, total: None)
 
@@ -138,6 +149,15 @@ def build_report(
             friends = _safe(report, "friends", lambda: client.friend_list(steamid), default=...)
             if friends is not ...:
                 report.friends = normalize_friends(friends)
+                live_points["friends"] = friend_times(report.friends)
+                if report.friends["friends"] and (config is None or config.collect.friend_countries):
+                    step("Friends' countries", 0, 1)
+                    ordered = sorted(report.friends["friends"].items(), key=lambda kv: kv[1] or 0, reverse=True)
+                    ids = [sid for sid, _ in ordered[:FRIEND_COUNTRY_LIMIT]]
+                    found = _safe(report, "friends", lambda: client.player_summaries(ids))
+                    if found is not None:
+                        report.friend_countries = count_friend_countries(found)
+                        report.friend_countries["friends"] = len(report.friends["friends"])
             step("Library", 0, 1)
             library = _safe(report, "library", lambda: client.owned_games(steamid), default=...)
             if library is not ...:
@@ -178,22 +198,47 @@ def build_report(
                     "perfect": sum(1 for v in state.values() if v.get("total") and v.get("unlocked") == v.get("total")),
                 }
         report.friend_changes = db.events(steamid, kinds=["friends"], limit=20)
-        report.presence = db.presence(steamid, since=now - days * 86400)
         report.timeline = build_timeline(db, steamid, limit=14)
         report.name_history = [
             (c["at"], c["old"] or "", c["new"] or "") for c in db.profile_changes(steamid, field_name="personaname", limit=10)
         ]
-        for source, at in db.activity_points(steamid):
-            key = "achievements" if source == "achievement" else source
-            live_points.setdefault(key, []).append(at)
+
+    # ---------------------------------------------------------------- evidence
+    p = report.player
+    country, region = (p.country, p.region) if p else (None, None)
+    if db is not None:
+        evidence = gather(
+            db,
+            steamid,
+            since=report.since,
+            until=now,
+            country=country,
+            region=region,
+            points={k: v for k, v in live_points.items() if v},
+        )
+        report.observed, report.presence = evidence.observed, evidence.rows
+        report.hidden, report.gaps = evidence.hidden, evidence.gaps
+        if report.friend_countries is None:
+            report.friend_countries = evidence.friend_countries
+        points = evidence.points
+        targets = list(config.target_users) if config else []
+        if steamid in targets and len(targets) > 1:
+            report.partners = tracked_partners(db, steamid, targets, since=report.since)
+    else:
+        points = {k: sorted(set(v)) for k, v in live_points.items() if v}
 
     report.library_summary = summarize_library(report.library)
-    points = {k: sorted(set(v)) for k, v in live_points.items() if v}
     report.point_counts = {k: len(v) for k, v in points.items()}
 
     # ---------------------------------------------------------------- analysis
-    country = report.player.country if report.player else None
-    report.timezone = estimate_timezone(report.presence, points, country=country, iterations=200)
+    report.timezone = estimate_timezone(
+        report.presence,
+        points,
+        country=country,
+        region=region,
+        friend_countries=report.friend_countries,
+        iterations=200,
+    )
 
     tz = report.timezone
     if tz.usable and tz.local_offset is not None:
@@ -213,10 +258,11 @@ def build_report(
             report.sessions = summarize_sessions(sessions, now=now, last_seen=report.last_seen)
         report.playtime_samples = db.playtime_log(steamid, since=now - 31 * 86400)
 
-    if points:
+    timed = {k: v for k, v in points.items() if k in ("achievements", "last_played")}
+    if timed:
         shift = report.grid_offset * 3600
         hours = [0.0] * 24
-        for ts_list in points.values():
+        for ts_list in timed.values():
             for ts in ts_list:
                 hours[int(((ts + shift) // 3600) % 24)] += 1
         report.point_hours = hours

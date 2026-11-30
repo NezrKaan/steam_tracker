@@ -37,16 +37,16 @@ from urllib.parse import parse_qs, urlparse
 from .. import __version__
 from ..analysis import geo
 from ..analysis.activity import daily_series, hour_grid, summarize_presence, summarize_sessions
-from ..analysis.timezone import estimate_timezone
 from ..config import EVENT_KINDS, TrackerConfig
 from ..database import Database
+from ..evidence import Social, gather
 from ..models import Player
 from ..notifiers import Notification, build_notifier
 from ..report import build_report, resolve_steamid
 from ..steam_api import InvalidAPIKey, SteamAPIError, SteamClient, TargetNotFound
 from ..timeline import TIMELINE_KINDS, build_timeline
 from .app import WebApp
-from .serialize import report_to_json
+from .serialize import _event_data, report_to_json
 
 logger = logging.getLogger(__name__)
 
@@ -266,10 +266,7 @@ def api_remove_target(app: WebApp, req: Request) -> dict[str, Any]:
         config.target_users.remove(sid)
         app.save_config(config)
     if purge:
-        with app.db.transaction() as conn:
-            for table in ("profiles", "presence", "status_events", "game_sessions", "profile_history",
-                          "events", "snapshots", "playtime_log", "activity_points"):
-                conn.execute(f"DELETE FROM {table} WHERE steamid = ?", (sid,))
+        app.db.purge(sid)
         app.cache_clear()
     return {"removed": sid, "purged": purge, "targets": app.config.target_users}
 
@@ -282,7 +279,14 @@ def api_history(app: WebApp, req: Request) -> dict[str, Any]:
     names = _names(app.db)
     return {
         "items": [
-            {"at": i.at, "kind": i.kind, "steamid": i.steamid, "name": names.get(i.steamid, i.steamid), "text": i.text}
+            {
+                "at": i.at,
+                "kind": i.kind,
+                "steamid": i.steamid or None,
+                "name": names.get(i.steamid, i.steamid),
+                "text": i.text,
+                "data": _event_data(i),
+            }
             for i in items
         ]
     }
@@ -299,13 +303,14 @@ def api_compare(app: WebApp, req: Request) -> dict[str, Any]:
     for sid in app.config.target_users:
         stored = app.db.get_profile(sid)
         player = Player.from_api(stored[0]) if stored else None
-        rows = app.db.presence(sid, since=since)
+        ev = gather(
+            app.db, sid, since=since, until=now,
+            country=player.country if player else None, region=player.region if player else None,
+        )
+        rows = ev.rows
         a = summarize_presence(rows, offset_hours=viewer_offset)
         s = summarize_sessions(app.db.sessions(sid, since=since), now=now, last_seen=stored[1] if stored else None)
-        points: dict[str, list[float]] = {}
-        for source, at in app.db.activity_points(sid):
-            points.setdefault("achievements" if source == "achievement" else source, []).append(at)
-        tz = estimate_timezone(rows, points, country=player.country if player else None, iterations=60)
+        tz = ev.estimate(iterations=60)
         grid = hour_grid(rows, offset_hours=viewer_offset)
         series = daily_series(rows, viewer_offset)[-days:]
         rows_out.append(
@@ -325,9 +330,28 @@ def api_compare(app: WebApp, req: Request) -> dict[str, Any]:
                 "last_online": max((r.ended_at for r in rows if r.state != 0), default=None),
                 "hourly": [None if v is None else round(v, 4) for v in grid.hourly("online")],
                 "daily": [{"date": d.date, "online": round(d.online / 3600, 2)} for d in series],
+                "hidden_total": round(ev.hidden_seconds),
+                "untracked_total": round(ev.untracked_seconds),
             }
         )
-    return {"days": days, "viewer_offset": viewer_offset, "rows": rows_out}
+    return {
+        "days": days,
+        "viewer_offset": viewer_offset,
+        "rows": rows_out,
+        "pairs": together_pairs(app.db, list(app.config.target_users), since),
+    }
+
+
+def together_pairs(db: Database, targets: list[str], since: float) -> list[dict[str, Any]]:
+    """Every pair of tracked profiles that played together, most time first."""
+    social = Social.load(db, targets, since)
+    out = []
+    for i, sid in enumerate(targets):
+        for partner in social.partners(sid, among=targets[i + 1 :]):
+            item = partner.to_dict()
+            item.pop("spans", None)
+            out.append({"a": sid, "b": partner.steamid, **item})
+    return sorted(out, key=lambda x: (x["confirmed_seconds"] > 0, x["seconds"]), reverse=True)
 
 
 # -- settings ---------------------------------------------------------------- #
@@ -506,6 +530,8 @@ EXPORT_TABLES = {
     "events": "SELECT * FROM events",
     "playtime_log": "SELECT * FROM playtime_log",
     "activity_points": "SELECT * FROM activity_points",
+    "library_checks": "SELECT * FROM library_checks",
+    "lobby_sightings": "SELECT * FROM lobby_sightings",
     "profiles": "SELECT steamid, updated_at, snapshot_json FROM profiles",
 }
 

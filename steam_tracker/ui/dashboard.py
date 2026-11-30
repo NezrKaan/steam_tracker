@@ -151,10 +151,21 @@ class Dashboard:
             status = Text(state_label(v.state, in_game), style=style)
             if in_game:
                 activity = Text(v.game or "")
+                if v.together:
+                    activity.append(f" · with {', '.join(v.together)}", style="tag.together")
             elif v.state is PersonaState.OFFLINE:
                 activity = muted(f"last online {fmt.ago(v.last_online, now)}" if v.last_online else DASH)
             else:
                 activity = muted(DASH)
+            last = v.hidden_last
+            if last and now - last["end"] < 12 * 3600 and not in_game:
+                # Play while appearing offline (found from the library playtime) goes first: it is
+                # newer and says more than "last online".
+                note = Text(f"hidden play: {last['game'] or 'a game'} {fmt.ago(last['end'], now)}", style="tag.hidden")
+                if activity.plain and activity.plain != DASH:
+                    note.append(" · ", style="muted")
+                    note.append_text(activity)
+                activity = note
 
         if v.since is not None and v.public:
             text = fmt.duration(now - v.since)

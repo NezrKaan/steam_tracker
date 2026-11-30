@@ -9,6 +9,10 @@ into history:
 * status events       - persona state transitions
 * game sessions       - start/stop with duration (restart-safe, partial sessions flagged)
 * profile changes     - name, avatar, country, visibility, ...
+* tracker runs        - when the tracker itself was running; downtime (stopped, computer
+                        asleep, Steam unreachable) is recorded as a gap, so it is shown as
+                        unknown time and never counted as offline
+* lobbies / servers   - tracked profiles seen in the same lobby or server are playing together
 
 Between polls it runs background work: ban checks, deep refresh (level, friends,
 library, achievements) and timezone re-estimation, one small step at a time so the
@@ -23,14 +27,17 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from itertools import combinations
 from typing import Any
 
 from . import fmt
 from .analysis.activity import online_seconds
-from .analysis.timezone import TimezoneEstimate, estimate_timezone
+from .analysis.hidden import HiddenPlay, apply_hidden
+from .analysis.timezone import TimezoneEstimate
 from .collectors import DeepCollector, DeepEvent, bans_clean
 from .config import AlertRule, TrackerConfig
 from .database import Database
+from .evidence import LOOKBACK, detect_hidden, gather
 from .lock import InstanceLock, TrackerLocked
 from .models import CLIENT_LABELS, WATCHED_FIELDS, PersonaState, Player, profile_diff
 from .notifiers import Notification, NotificationManager
@@ -40,6 +47,8 @@ logger = logging.getLogger(__name__)
 
 TZ_REFRESH_SECONDS = 15 * 60
 TZ_HISTORY_DAYS = 120
+TOGETHER_RESET = 10 * 60  # a pair apart for longer than this starts a new "together" event
+HIDDEN_RECENT = 3 * 3600  # hidden play that ended this recently is reported live
 
 # event kind -> notify_events key
 _NOTIFY_KEYS = {
@@ -52,6 +61,8 @@ _NOTIFY_KEYS = {
     "friends": "friends",
     "library": "library",
     "achievements": "achievements",
+    "together": "together",
+    "hidden": "hidden",
     "alert": "alert",
 }
 _COLORS = {
@@ -64,6 +75,8 @@ _COLORS = {
     "friends": 0x66C0F4,
     "library": 0x66C0F4,
     "achievements": 0xC9A64B,
+    "together": 0x9B7BD4,
+    "hidden": 0x8F98A0,
     "alert": 0xF1C40F,
 }
 _TITLES = {
@@ -76,6 +89,8 @@ _TITLES = {
     "friends": "Friends changed",
     "library": "Library changed",
     "achievements": "Achievement unlocked",
+    "together": "Playing together",
+    "hidden": "Played while appearing offline",
     "alert": "Alert",
 }
 
@@ -114,6 +129,9 @@ class TargetView:
     level: int | None
     banned: bool
     avatar: str | None = None
+    hidden_today: float = 0.0  # seconds played today while appearing offline (included in today_online)
+    hidden_last: dict[str, Any] | None = None  # latest hidden play: {game, start, end}
+    together: list[str] = field(default_factory=list)  # tracked profiles in the same lobby/server now
 
     @property
     def sort_key(self) -> tuple:
@@ -145,6 +163,7 @@ class EngineStatus:
     consecutive_failures: int = 0
     fatal: str | None = None
     deep_runs: int = 0
+    run_id: int | None = None
 
 
 @dataclass
@@ -171,6 +190,8 @@ class _Target:
     level: int | None = None
     bans: dict[str, Any] | None = None
     missing_reported: bool = False
+    hidden: list[HiddenPlay] = field(default_factory=list)
+    hidden_reported: list[tuple[int | None, float, float]] = field(default_factory=list)
 
 
 class Tracker:
@@ -199,6 +220,9 @@ class Tracker:
         self._bans_next_at = 0.0
         self._tz_cursor = 0
         self._seq = 0
+        self._last_attempt: float | None = None  # last poll attempt, successful or not
+        self._outage_from: float | None = None  # last good poll before the current API outage
+        self._together: dict[frozenset[str], float] = {}  # pair -> last time seen together
         self._stop: threading.Event | None = None
         self.collector = DeepCollector(
             client, db, achievement_games=config.collect.achievement_games, emit=self._on_deep_event
@@ -267,8 +291,12 @@ class Tracker:
         with self._lock:
             for index, sid in enumerate(targets):
                 self._targets[sid] = self._load_target(sid, index, now)
+        for t in list(self._targets.values()):
+            self._update_hidden(t, now, refresh=False)
         self._refresh_today(now)
         self._started = True
+        self.status.run_id = self.db.start_run(now)
+        previous = self.db.last_activity_before(self.status.run_id)
         self._emit(
             TrackerEvent(
                 "started",
@@ -278,6 +306,24 @@ class Tracker:
                 now,
             )
         )
+        if previous is not None and now - previous > self.gap_limit:
+            self._gap(previous, now, "stopped")
+
+    def _gap(self, start: float, end: float, reason: str) -> None:
+        """Record time the tracker did not watch. It stays unknown in every analysis."""
+        texts = {
+            "stopped": "Tracker was not running for {d}",
+            "paused": "Tracker was paused for {d} (computer asleep?)",
+            "unreachable": "Steam was unreachable for {d}",
+        }
+        text = texts.get(reason, "No data for {d}").format(d=fmt.duration(end - start)) + " · counted as unknown"
+        data = {"start": start, "end": end, "reason": reason}
+        self.db.add_event("", "gap", text, end, data)
+        self._emit(TrackerEvent("gap", None, "", text, end, level="notice", data=data))
+
+    def stop_run(self) -> None:
+        if self.status.run_id is not None:
+            self.db.end_run(self.status.run_id, self.status.last_poll_at or self.clock())
 
     def _load_target(self, sid: str, index: int, now: float) -> _Target:
         t = _Target(steamid=sid, index=index)
@@ -297,6 +343,10 @@ class Tracker:
             t.session_started = session.started_at
             t.session_exact = session.start_observed
         t.last_online = self.db.last_online_at(sid)
+        for ev in self.db.events(sid, kinds=["hidden"], limit=50):
+            d = ev["data"]
+            if "start" in d and "end" in d:
+                t.hidden_reported.append((d.get("appid"), float(d["start"]), float(d["end"])))
         last_status = self.db.last_status_event(sid)
         if last_status and t.player and last_status[1] == int(t.player.state):
             t.state_since, t.state_since_exact = last_status[2], True
@@ -331,6 +381,7 @@ class Tracker:
             for index, sid in enumerate(wanted):
                 if sid not in self._targets:
                     self._targets[sid] = self._load_target(sid, index, now)
+                    self._update_hidden(self._targets[sid], now, refresh=False)
             self._targets = {sid: self._targets[sid] for sid in wanted}
         self.config.target_users = wanted
 
@@ -352,6 +403,11 @@ class Tracker:
         """One presence poll for every target. Returns False on a (recoverable) API failure."""
         self.start()
         started = self.clock()
+        if self._last_attempt is not None and started - self._last_attempt > self.gap_limit and not self.status.consecutive_failures:
+            self._gap(self.status.last_poll_at or self._last_attempt, started, "paused")
+        self._last_attempt = started
+        if self.status.run_id is not None:
+            self.db.beat_run(self.status.run_id, started)
         with self._lock:
             ids = list(self._targets)
         try:
@@ -359,8 +415,7 @@ class Tracker:
         except InvalidAPIKey:
             raise
         except SteamAPIError as exc:
-            self.status.consecutive_failures += 1
-            self.status.last_error = str(exc)
+            self._failed(started, str(exc))
             self.db.log_fetch_error(len(ids), str(exc), started)
             if self.status.consecutive_failures == 1:
                 self._emit(TrackerEvent("error", None, "", f"Steam API unavailable: {exc}", started, level="error"))
@@ -393,15 +448,83 @@ class Tracker:
             for event in pending:
                 self._emit(event)
 
+        self._playing_together(now)
         self._refresh_today(now)
         if self.status.consecutive_failures:
-            self._emit(TrackerEvent("info", None, "", "Steam API reachable again", now))
+            outage = self._outage_from
+            if outage is not None and now - outage > self.gap_limit:
+                self._gap(outage, now, "unreachable")
+            else:
+                self._emit(TrackerEvent("info", None, "", "Steam API reachable again", now))
+        self._outage_from = None
         self.status.consecutive_failures = 0
         self.status.last_error = None
         self.status.polls += 1
         self.status.last_poll_at = now
         self.status.last_poll_seconds = self.clock() - started
         return True
+
+    def _failed(self, at: float, error: str) -> None:
+        if not self.status.consecutive_failures:
+            self._outage_from = self.status.last_poll_at or at
+        self.status.consecutive_failures += 1
+        self.status.last_error = error
+
+    def _playing_together(self, now: float) -> None:
+        """Tracked profiles in the same lobby or on the same server are playing together."""
+        groups: dict[str, list[_Target]] = {}
+        with self._lock:
+            targets = [t for t in self._targets.values() if t.last_seen == now and t.player and t.player.is_public]
+        for t in targets:
+            p = t.player
+            assert p is not None
+            for kind, value in (("lobby", p.lobby_id), ("server", p.server_id)):
+                if value:
+                    groups.setdefault(f"{kind}:{value}", []).append(t)
+        seen: set[frozenset[str]] = set()
+        pending: list[TrackerEvent] = []
+        with self._lock:
+            for key, members in groups.items():
+                for a, b in combinations(sorted(members, key=lambda x: x.index), 2):
+                    pair = frozenset((a.steamid, b.steamid))
+                    if pair in seen:
+                        continue
+                    seen.add(pair)
+                    last = self._together.get(pair)
+                    self._together[pair] = now
+                    if last is not None and now - last <= TOGETHER_RESET:
+                        continue
+                    pa, pb = a.player, b.player
+                    assert pa is not None and pb is not None
+                    game = pa.game_name or pb.game_name or "a game"
+                    basis = key.split(":", 1)[0]
+                    for me, other in ((a, b), (b, a)):
+                        assert other.player is not None
+                        data = {"with": other.steamid, "with_name": other.player.name, "game": game, "basis": basis}
+                        text = f"Playing {game} together with {other.player.name} (same {basis})"
+                        self.db.add_event(me.steamid, "together", text, now, data)
+                    pending.append(
+                        TrackerEvent(
+                            "together", a.steamid, pa.name, f"Playing {game} together with {pb.name} (same {basis})",
+                            now, level="notice", data={"with": b.steamid, "with_name": pb.name, "game": game, "basis": basis},
+                        )
+                    )
+            for pair in [k for k, at in self._together.items() if now - at > TOGETHER_RESET]:
+                del self._together[pair]
+        for event in pending:
+            self._emit(event)
+
+    def together_now(self, steamid: str) -> list[str]:
+        now = self.status.last_poll_at
+        names = []
+        with self._lock:
+            pairs = list(self._together.items())
+        for pair, at in pairs:
+            if steamid in pair and now is not None and at == now:
+                other = next(iter(pair - {steamid}))
+                t = self._targets.get(other)
+                names.append(t.player.name if t and t.player else other)
+        return sorted(names)
 
     def _process(self, t: _Target, p: Player, now: float) -> list[TrackerEvent]:
         events: list[TrackerEvent] = []
@@ -507,6 +630,8 @@ class Tracker:
                 t.presence_key = key
             if state.is_online:
                 t.last_online = now
+            if p.lobby_id or p.server_id:
+                self.db.record_lobby(sid, p.lobby_id, p.server_id, p.game_id, p.game_name, now, self.gap_limit)
 
         self.db.upsert_profile(sid, p.raw, now)
         t.player = p
@@ -568,7 +693,8 @@ class Tracker:
                     if self.clock() >= deadline or self._stopping():
                         break
                     if sid in targets and self.collector.queues.get(sid):
-                        self.collector.process_achievements(sid, self.clock(), max_calls=5)
+                        if self.collector.process_achievements(sid, self.clock(), max_calls=5):
+                            self._update_hidden(targets[sid], self.clock())
 
         # timezone estimates: every target that has none yet (while time allows), then one per cycle
         if targets and self.clock() < deadline and not self._stopping():
@@ -596,8 +722,11 @@ class Tracker:
                     t.level = level["level"]
             if collect.friends:
                 self.collector.refresh_friends(sid, now)
+                if collect.friend_countries:
+                    self.collector.refresh_friend_countries(sid, now)
             if collect.library:
                 self.collector.refresh_library(sid, now)
+                self._update_hidden(t, now)
             self.status.deep_runs += 1
         except SteamAPIError as exc:
             if isinstance(exc, InvalidAPIKey):
@@ -607,21 +736,58 @@ class Tracker:
 
     def estimate(self, steamid: str, iterations: int = 200) -> TimezoneEstimate:
         now = self.clock()
-        rows = self.db.presence(steamid, since=now - TZ_HISTORY_DAYS * 86400)
-        points: dict[str, list[float]] = {"achievements": [], "last_played": []}
-        for source, at in self.db.activity_points(steamid):
-            key = "achievements" if source == "achievement" else source
-            points.setdefault(key, []).append(at)
         target = self._targets.get(steamid)
-        country = target.player.country if target and target.player else None
-        return estimate_timezone(rows, points, country=country, iterations=iterations)
+        p = target.player if target else None
+        evidence = gather(
+            self.db,
+            steamid,
+            since=now - TZ_HISTORY_DAYS * 86400,
+            until=now,
+            country=p.country if p else None,
+            region=p.region if p else None,
+            gaps=False,
+        )
+        return evidence.estimate(iterations=iterations)
+
+    def _update_hidden(self, t: _Target, now: float, *, refresh: bool = True) -> None:
+        """Re-check the last two days for play while appearing offline (after new library or
+        achievement data) and report newly found hidden play."""
+        since = fmt.day_start(now) - 86400
+        try:
+            rows = self.db.presence(t.steamid, since=since - LOOKBACK)
+            t.hidden = [h for h in detect_hidden(self.db, t.steamid, rows, since) if h.end > since]
+        except Exception:  # noqa: BLE001 - analysis must never stop tracking
+            logger.exception("Hidden-play check failed for %s", t.steamid)
+            return
+        name = t.player.name if t.player else t.steamid
+        for h in t.hidden:
+            known = [r for r in t.hidden_reported if r[0] == h.appid and r[1] < h.end and h.start < r[2]]
+            if known:
+                for r in known:
+                    t.hidden_reported.remove(r)
+                t.hidden_reported.append((h.appid, min(h.start, *(r[1] for r in known)), max(h.end, *(r[2] for r in known))))
+                continue
+            t.hidden_reported.append((h.appid, h.start, h.end))
+            if now - h.end > HIDDEN_RECENT:
+                continue
+            game = h.game or "a game"
+            text = f"Played {game} while appearing offline · about {fmt.duration(h.seconds)}"
+            data = {"game": game, "appid": h.appid, "start": h.start, "end": h.end, "evidence": sorted(h.evidence)}
+            self.db.add_event(t.steamid, "hidden", text, now, data)
+            self._emit(TrackerEvent("hidden", t.steamid, name, text, now, level="notice", data=data))
+        t.hidden_reported = [r for r in t.hidden_reported if r[2] > since]
+        if refresh:
+            self._refresh_today(now)
 
     def _refresh_today(self, now: float) -> None:
         start = fmt.day_start(now)
         with self._lock:
             targets = list(self._targets.values())
         for t in targets:
-            t.today_online = online_seconds(self.db.presence(t.steamid, since=start), start, now)
+            rows = self.db.presence(t.steamid, since=start)
+            if t.hidden:
+                rows = apply_hidden(rows, t.hidden)
+            t.today_online = online_seconds(rows, start, now)
 
     # ------------------------------------------------------------------ #
     # Main loop
@@ -643,6 +809,12 @@ class Tracker:
     def _run(self, stop: threading.Event, sleep: Callable[[float], None]) -> None:
         self._stop = stop
         self.start()
+        try:
+            self._loop(stop, sleep)
+        finally:
+            self.stop_run()
+
+    def _loop(self, stop: threading.Event, sleep: Callable[[float], None]) -> None:
         while not stop.is_set():
             interval = self.config.poll_interval  # re-read: settings can change while running
             cycle_start = self.clock()
@@ -654,8 +826,7 @@ class Tracker:
                 raise
             except Exception as exc:  # noqa: BLE001 - keep a long-running tracker alive
                 logger.exception("Poll cycle failed")
-                self.status.consecutive_failures += 1
-                self.status.last_error = f"{exc.__class__.__name__}: {exc}"
+                self._failed(cycle_start, f"{exc.__class__.__name__}: {exc}")
                 if self.status.consecutive_failures == 1:
                     self._emit(TrackerEvent("error", None, "", f"Poll failed: {self.status.last_error}", self.clock(), level="error"))
                 ok = False
@@ -703,6 +874,9 @@ class Tracker:
                         level=t.level,
                         banned=bool(t.bans) and not bans_clean(t.bans),
                         avatar=p.avatar_url if p else None,
+                        hidden_today=_hidden_today(t.hidden, self.clock()),
+                        hidden_last=_hidden_last(t.hidden),
+                        together=self.together_now(t.steamid),
                     )
                 )
             return sorted(out, key=lambda v: v.sort_key)
@@ -716,6 +890,18 @@ class Tracker:
 # --------------------------------------------------------------------------- #
 # Helpers
 # --------------------------------------------------------------------------- #
+def _hidden_today(hidden: list[HiddenPlay], now: float) -> float:
+    start = fmt.day_start(now)
+    return sum(max(0.0, min(h.end, now) - max(h.start, start)) for h in hidden)
+
+
+def _hidden_last(hidden: list[HiddenPlay]) -> dict[str, Any] | None:
+    if not hidden:
+        return None
+    h = max(hidden, key=lambda x: x.end)
+    return {"game": h.game, "start": h.start, "end": h.end, "strong": h.strong}
+
+
 def describe_change(field_name: str, old: Any, new: Any) -> str:
     label = WATCHED_FIELDS.get(field_name, field_name)
     if field_name == "avatar":

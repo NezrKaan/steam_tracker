@@ -19,6 +19,9 @@ TIMELINE_KINDS = (
     "library",
     "playtime",
     "achievements",
+    "together",
+    "hidden",
+    "gap",
 )
 
 
@@ -28,6 +31,7 @@ class TimelineItem:
     kind: str
     steamid: str
     text: str
+    data: dict | None = None
 
 
 def build_timeline(
@@ -65,9 +69,25 @@ def build_timeline(
     other = kinds - {"status", "play", "stop", "profile"}
     if other:
         for ev in db.events(steamid, kinds=other, limit=fetch):
-            items.append(TimelineItem(ev["at"], ev["kind"], ev["steamid"], ev["summary"]))
+            items.append(TimelineItem(ev["at"], ev["kind"], ev["steamid"], ev["summary"], ev["data"] or None))
 
     if since is not None:
         items = [i for i in items if i.at >= since]
+    if steamid is None:
+        items = _one_per_pair(items)
     items.sort(key=lambda i: i.at, reverse=True)
     return items[:limit]
+
+
+def _one_per_pair(items: list[TimelineItem]) -> list[TimelineItem]:
+    """A "playing together" event is stored for both profiles; across profiles show it once."""
+    seen: set[tuple[float, frozenset[str]]] = set()
+    out = []
+    for item in items:
+        if item.kind == "together" and item.data and item.data.get("with"):
+            key = (round(item.at), frozenset((item.steamid, str(item.data["with"]))))
+            if key in seen:
+                continue
+            seen.add(key)
+        out.append(item)
+    return out

@@ -112,6 +112,20 @@
     return { set(i) { index = i; } };
   }
 
+  /* Diagonal texture for "estimated" and "unknown" fills: stripes of `color` on `bg`.
+     45° marks estimates (hidden play), 135° marks unknown time, so they differ beyond colour. */
+  function hatch(root, color, opts = {}) {
+    const id = `hp-${++uid}`;
+    const defs = root.querySelector("defs") || s("defs", {}, root);
+    const size = opts.size || 6;
+    const p = s("pattern", { id, patternUnits: "userSpaceOnUse", width: size, height: size, patternTransform: `rotate(${opts.angle || 45})` }, defs);
+    s("rect", { width: size, height: size, style: `fill:${opts.bg || "var(--surface)"}` }, p);
+    s("rect", { width: opts.line || 2.4, height: size, style: `fill:${color}` }, p);
+    return `url(#${id})`;
+  }
+  const FILL_HIDDEN = { bg: "color-mix(in srgb, var(--st-ingame) 16%, var(--surface))", angle: 45 };
+  const FILL_UNKNOWN = { bg: "var(--surface)", angle: 135, line: 1.6 };
+
   function anchorOf(svgEl, x, y) {
     const r = svgEl.getBoundingClientRect();
     const vb = svgEl.viewBox.baseVal;
@@ -139,6 +153,7 @@
     const y = (v) => m.top + ih - (v / max) * ih;
 
     const root = s("svg", { class: "chart", viewBox: `0 0 ${width} ${height}`, role: "img", "aria-label": opts.ariaLabel || "" });
+    const fills = series.map((sr) => (sr.pattern ? hatch(root, sr.color, sr.pattern === "unknown" ? FILL_UNKNOWN : FILL_HIDDEN) : sr.color));
     const bandLabels = [];
     for (const b of opts.bands || []) {
       const x0 = m.left + b.from * band, x1 = m.left + Math.min(n, b.to) * band;
@@ -160,7 +175,7 @@
       const cx = m.left + band * i + band / 2;
       if (opts.stacked) {
         let acc = 0;
-        const parts = series.map((sr, k) => ({ v: sr.values[i] || 0, color: sr.color, k })).filter((p) => p.v > 0);
+        const parts = series.map((sr, k) => ({ v: sr.values[i] || 0, color: fills[k], k })).filter((p) => p.v > 0);
         parts.forEach((p, idx) => {
           const y0 = y(acc), y1 = y(acc + p.v);
           acc += p.v;
@@ -177,10 +192,11 @@
           if (v <= 0) return;
           const x = cx - (groups * barW + (groups - 1) * 2) / 2 + k * (barW + 2);
           const yy = y(v);
-          s("path", { d: colPath(x, yy, barW, y(0) - yy, 4), style: `fill:${sr.color}` }, g);
+          s("path", { d: colPath(x, yy, barW, y(0) - yy, 4), style: `fill:${fills[k]}` }, g);
         });
       }
       if (opts.highlight !== undefined && opts.highlight !== null && i !== opts.highlight) g.classList.add("dim");
+      if (opts.faded && opts.faded(i)) g.classList.add("faded");
       const label = opts.xLabel ? opts.xLabel(i) : opts.categories[i];
       if (label) s("text", { class: "tick", x: cx, y: height - 8, "text-anchor": "middle", text: label }, root);
     }
@@ -189,11 +205,12 @@
     const hover = s("g", {}, root);
     function focus(i, evt) {
       colGroups.forEach((g, k) => g.classList.toggle("dim", k !== i));
-      const rows = series.map((sr) => ({
+      const rows = series.filter((sr) => !sr.optional || sr.values[i] > 0).map((sr) => ({
         color: sr.color, label: series.length > 1 ? sr.label : opts.valueLabel || "",
         value: (opts.valueFormat || opts.yFormat || String)(sr.values[i] || 0),
       }));
       if (opts.totalLabel && series.length > 1) rows.push({ value: (opts.valueFormat || String)(totals[i]), label: opts.totalLabel });
+      if (opts.extraRows) rows.push(...opts.extraRows(i));
       const title = opts.title ? opts.title(i) : opts.categories[i];
       const [ax, ay] = evt ? [evt.clientX, evt.clientY] : anchorOf(root, m.left + band * i + band / 2, y(totals[i]));
       tip.show(tipBody(title, rows), ax, ay);
@@ -213,7 +230,9 @@
   }
 
   // ------------------------------------------------------------------ ranges (daily rhythm)
-  /* opts: {categories, items:[{lo,hi}|null], yMin, yMax, yFormat, color, title(i), xLabel(i), tooltip(i)->rows} */
+  /* opts: {categories, items:[{lo,hi,loOpen,hiOpen,gaps:[[a,b]]}|null], yMin, yMax, yFormat, color, title(i), xLabel(i),
+            tooltip(i)->rows}. An open end (the tracker wasn't watching there) gets a dotted
+            continuation; gaps are drawn as unknown (hatched) behind the bar. */
   function ranges(el, opts) {
     const width = Math.max(260, el.clientWidth || 600);
     const height = opts.height || 240;
@@ -238,14 +257,24 @@
       if (opts.nightLabel) nightLabel = { class: "band-label", x: width - m.right - 4, y: y(b) - 5, "text-anchor": "end", text: opts.nightLabel };
     }
     const marks = [];
+    const unknown = opts.items.some((it) => it && it.gaps && it.gaps.length) ? hatch(root, "var(--axis)", FILL_UNKNOWN) : null;
+    const clampY = (v) => y(Math.max(opts.yMin, Math.min(opts.yMax, v)));
     for (let i = 0; i < n; i++) {
       const it = opts.items[i];
       const cx = m.left + band * i + band / 2;
       const g = s("g", { class: "mark" }, root);
       marks.push(g);
       if (it) {
+        for (const [a, b] of it.gaps || []) {
+          const ya = clampY(a), yb = clampY(b);
+          if (yb - ya > 0.5) s("rect", { x: m.left + band * i + 1, y: ya, width: Math.max(1, band - 2), height: yb - ya, rx: 2, style: `fill:${unknown}` }, g);
+        }
         const top = y(it.lo), bot = y(it.hi);
         s("rect", { x: cx - barW / 2, y: top, width: barW, height: Math.max(3, bot - top), rx: Math.min(4, barW / 2), style: `fill:${opts.color}` }, g);
+        const ext = Math.min(18, ih * 0.06);
+        const dotted = `stroke:${opts.color};stroke-width:2;stroke-linecap:round;stroke-dasharray:0.5 4`;
+        if (it.loOpen) s("line", { x1: cx, x2: cx, y1: top - 3, y2: Math.max(m.top, top - 3 - ext), style: dotted }, g);
+        if (it.hiOpen) s("line", { x1: cx, x2: cx, y1: bot + 3, y2: Math.min(m.top + ih, bot + 3 + ext), style: dotted }, g);
       }
       const label = opts.xLabel ? opts.xLabel(i) : "";
       if (label) s("text", { class: "tick", x: cx, y: height - 8, "text-anchor": "middle", text: label }, root);
@@ -405,6 +434,87 @@
     return root;
   }
 
+  // ------------------------------------------------------------------ strips (day-by-day timeline)
+  /* One row per day, 00:00-24:00, every stretch of time drawn in its state.
+     opts: {days:[{label, segments:[[startMin, endMin, kind, label]]}], kinds:{kind:{color, texture:"estimate"|"unknown", label}},
+            describe(day, seg)->{title, rows}, now:{row, minute}, ariaLabel}
+     Empty space means no data (before tracking started, or still to come today). */
+  function strips(el, opts) {
+    const width = Math.max(300, el.clientWidth || 600);
+    const days = opts.days;
+    const n = days.length;
+    const narrow = width < 520;
+    const m = { top: 4, right: 6, bottom: 22, left: narrow ? 48 : 70 };
+    const rowH = narrow ? 14 : 16, gap = narrow ? 5 : 6;
+    const height = m.top + n * (rowH + gap) - gap + m.bottom;
+    const iw = width - m.left - m.right;
+    const x = (min) => m.left + (Math.max(0, Math.min(1440, min)) / 1440) * iw;
+    const root = s("svg", { class: "chart strips", viewBox: `0 0 ${width} ${height}`, role: "img", "aria-label": opts.ariaLabel || "" });
+    const fills = {};
+    for (const [kind, k] of Object.entries(opts.kinds)) {
+      fills[kind] = k.texture ? hatch(root, k.color, k.texture === "unknown" ? FILL_UNKNOWN : FILL_HIDDEN) : k.color;
+    }
+    const grid = s("g", { class: "grid" }, root);
+    const step = narrow ? 6 : 3;
+    for (let hr = 0; hr <= 24; hr += step) {
+      s("line", { x1: x(hr * 60), x2: x(hr * 60), y1: m.top - 2, y2: height - m.bottom + 2 }, grid);
+      s("text", { class: "tick", x: x(hr * 60), y: height - 6, "text-anchor": hr === 0 ? "start" : hr === 24 ? "end" : "middle", text: String(hr % 24).padStart(2, "0") }, root);
+    }
+    const items = [];  // every drawn segment, for keyboard navigation
+    const rowsG = [];
+    days.forEach((day, i) => {
+      const yy = m.top + i * (rowH + gap);
+      const g = s("g", { class: "mark" }, root);
+      rowsG.push(g);
+      s("text", { class: "tick", x: m.left - 8, y: yy + rowH / 2 + 4, "text-anchor": "end", text: day.label }, root);
+      for (const seg of day.segments) {
+        const [a, b, kind] = seg;
+        const x0 = x(a), x1 = x(b);
+        const r = s("rect", { x: x0, y: yy, width: Math.max(0.8, x1 - x0), height: rowH, "data-kind": kind, style: `fill:${fills[kind] || "var(--axis)"}` }, g);
+        if (kind === "offline") r.setAttribute("class", "quiet");
+        items.push({ i, seg, x: (x0 + x1) / 2, y: yy });
+      }
+    });
+    if (opts.now && opts.now.row >= 0 && opts.now.row < n) {
+      const yy = m.top + opts.now.row * (rowH + gap);
+      s("line", { class: "now-mark", x1: x(opts.now.minute), x2: x(opts.now.minute), y1: yy - 3, y2: yy + rowH + 3 }, root);
+    }
+    let active = null;
+    function focus(k, evt) {
+      const it = items[k];
+      if (!it) return;
+      rowsG.forEach((g, j) => g.classList.toggle("dim", j !== it.i));
+      if (active) active.remove();
+      const [a, b] = it.seg;
+      active = s("rect", { class: "seg-focus", x: x(a) - 1, y: m.top + it.i * (rowH + gap) - 1, width: Math.max(2.5, x(b) - x(a) + 2), height: rowH + 2 }, root);
+      const info = opts.describe(days[it.i], it.seg);
+      const [ax, ay] = evt ? [evt.clientX, evt.clientY] : anchorOf(root, it.x, it.y);
+      tip.show(tipBody(info.title, info.rows), ax, ay);
+      ctrl.set(k);
+    }
+    function blur() { rowsG.forEach((g) => g.classList.remove("dim")); if (active) active.remove(); active = null; tip.hide(); }
+    days.forEach((day, i) => {
+      const yy = m.top + i * (rowH + gap);
+      const hit = s("rect", { class: "hit", x: m.left, y: yy - gap / 2, width: iw, height: rowH + gap }, root);
+      hit.addEventListener("pointermove", (e) => {
+        const r = root.getBoundingClientRect();
+        const px = ((e.clientX - r.left) / r.width) * width;
+        const minute = ((px - m.left) / iw) * 1440;
+        let best = -1, dist = Infinity;
+        items.forEach((it, k) => {
+          if (it.i !== i) return;
+          const [a, b] = it.seg;
+          const d = minute < a ? a - minute : minute > b ? minute - b : 0;
+          if (d < dist) { dist = d; best = k; }
+        });
+        if (best >= 0 && dist <= 20) focus(best, e); else blur();
+      });
+    });
+    const ctrl = interactive(root, items.length, focus, blur);
+    el.replaceChildren(root);
+    return root;
+  }
+
   // ------------------------------------------------------------------ HTML pieces
   function hbars(el, items, opts = {}) {
     const max = Math.max(1e-9, ...items.map((i) => i.value));
@@ -459,5 +569,5 @@
     return box;
   }
 
-  window.Charts = { columns, ranges, heatmap, lines, hbars, segments, ribbon, scaleLegend, tip, tipBody, h, niceMax };
+  window.Charts = { columns, ranges, heatmap, lines, hbars, segments, ribbon, strips, scaleLegend, tip, tipBody, h, niceMax };
 })();

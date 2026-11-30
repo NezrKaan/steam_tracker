@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _LEGACY_SCHEMA = """
 CREATE TABLE IF NOT EXISTS profiles (
@@ -112,6 +112,33 @@ CREATE TABLE IF NOT EXISTS activity_points (
     PRIMARY KEY (steamid, source, ref)
 );
 CREATE INDEX IF NOT EXISTS idx_activity_points ON activity_points(steamid, source, at);
+"""
+
+# v3: when the tracker itself was running, when each library was checked (to measure playtime
+# deltas over a known window) and which lobby / game server a profile was seen in.
+_V3_SCHEMA = """
+CREATE TABLE IF NOT EXISTS tracker_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    started_at REAL NOT NULL,
+    last_beat REAL NOT NULL,
+    ended_at REAL
+);
+CREATE TABLE IF NOT EXISTS library_checks (
+    steamid TEXT NOT NULL,
+    at REAL NOT NULL,
+    PRIMARY KEY (steamid, at)
+);
+CREATE TABLE IF NOT EXISTS lobby_sightings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    steamid TEXT NOT NULL,
+    lobby_id TEXT,
+    server_id TEXT,
+    game_id TEXT,
+    game_name TEXT,
+    first_seen REAL NOT NULL,
+    last_seen REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_lobby_sightings ON lobby_sightings(steamid, last_seen);
 """
 
 
@@ -253,7 +280,7 @@ class Database:
             return
         conn.execute("BEGIN")
         try:
-            for statement in _split_sql(_LEGACY_SCHEMA + _V2_SCHEMA):
+            for statement in _split_sql(_LEGACY_SCHEMA + _V2_SCHEMA + _V3_SCHEMA):
                 conn.execute(statement)
             columns = {row[1] for row in conn.execute("PRAGMA table_info(game_sessions)")}
             if "start_observed" not in columns:
@@ -529,7 +556,8 @@ class Database:
         sql = "SELECT steamid, kind, occurred_at, summary, data FROM events WHERE 1=1"
         params: list[Any] = []
         if steamid:
-            sql += " AND steamid = ?"
+            # tracker-wide gaps (steamid '') belong to every profile's history
+            sql += " AND (steamid = ? OR (steamid = '' AND kind = 'gap'))"
             params.append(steamid)
         kinds = list(kinds or [])
         if kinds:
@@ -638,12 +666,135 @@ class Database:
         sql += " ORDER BY at"
         return [(r["source"], float(r["at"])) for r in self._query(sql, params)]
 
+    def activity_point_refs(self, steamid: str, source: str, since: float | None = None) -> list[tuple[str, float]]:
+        sql = "SELECT ref, at FROM activity_points WHERE steamid = ? AND source = ?"
+        params: list[Any] = [steamid, source]
+        if since is not None:
+            sql += " AND at >= ?"
+            params.append(since)
+        return [(r["ref"], float(r["at"])) for r in self._query(sql + " ORDER BY at", params)]
+
     def activity_refs(self, steamid: str, source: str, prefix: str) -> set[str]:
         rows = self._query(
             "SELECT ref FROM activity_points WHERE steamid = ? AND source = ? AND ref LIKE ?",
             (steamid, source, prefix + "%"),
         )
         return {r["ref"] for r in rows}
+
+    # ------------------------------------------------------------------ #
+    # Tracker runs (when the tracker itself was watching)
+    # ------------------------------------------------------------------ #
+    def start_run(self, at: float) -> int:
+        return self._write("INSERT INTO tracker_runs (started_at, last_beat) VALUES (?, ?)", (at, at))
+
+    def beat_run(self, run_id: int, at: float) -> None:
+        self._write("UPDATE tracker_runs SET last_beat = MAX(last_beat, ?) WHERE id = ?", (at, run_id))
+
+    def end_run(self, run_id: int, at: float) -> None:
+        self._write("UPDATE tracker_runs SET ended_at = MAX(started_at, ?) WHERE id = ?", (at, run_id))
+
+    def last_activity_before(self, run_id: int) -> float | None:
+        """When the tracker last worked before this run: its previous runs, or (for databases
+        older than run tracking) the newest presence observation."""
+        rows = self._query(
+            "SELECT MAX(COALESCE(ended_at, last_beat)) AS t FROM tracker_runs WHERE id != ?", (run_id,)
+        )
+        if rows and rows[0]["t"] is not None:
+            return float(rows[0]["t"])
+        rows = self._query("SELECT MAX(ended_at) AS t FROM presence")
+        return float(rows[0]["t"]) if rows and rows[0]["t"] is not None else None
+
+    def first_run_at(self) -> float | None:
+        rows = self._query("SELECT MIN(started_at) AS t FROM tracker_runs")
+        return float(rows[0]["t"]) if rows and rows[0]["t"] is not None else None
+
+    def runs(self, since: float | None = None) -> list[tuple[float, float]]:
+        sql = "SELECT started_at, COALESCE(ended_at, last_beat) AS ended FROM tracker_runs"
+        params: list[Any] = []
+        if since is not None:
+            sql += " WHERE COALESCE(ended_at, last_beat) >= ?"
+            params.append(since)
+        sql += " ORDER BY started_at"
+        return [(float(r["started_at"]), float(r["ended"])) for r in self._query(sql, params)]
+
+    # ------------------------------------------------------------------ #
+    # Library checks (time base for playtime deltas)
+    # ------------------------------------------------------------------ #
+    def log_library_check(self, steamid: str, at: float) -> None:
+        self._write("INSERT OR IGNORE INTO library_checks (steamid, at) VALUES (?, ?)", (steamid, at))
+
+    def library_checks(self, steamid: str, since: float | None = None) -> list[float]:
+        sql = "SELECT at FROM library_checks WHERE steamid = ?"
+        params: list[Any] = [steamid]
+        if since is not None:
+            sql += " AND at >= ?"
+            params.append(since)
+        return [float(r["at"]) for r in self._query(sql + " ORDER BY at", params)]
+
+    # ------------------------------------------------------------------ #
+    # Lobby / game-server sightings (playing together)
+    # ------------------------------------------------------------------ #
+    def record_lobby(
+        self,
+        steamid: str,
+        lobby_id: str | None,
+        server_id: str | None,
+        game_id: str | None,
+        game_name: str | None,
+        at: float,
+        gap: float,
+    ) -> int:
+        """Extend the current sighting when the profile is still in the same lobby/server."""
+        rows = self._query(
+            "SELECT id, lobby_id, server_id, last_seen FROM lobby_sightings WHERE steamid = ? "
+            "ORDER BY last_seen DESC LIMIT 1",
+            (steamid,),
+        )
+        if rows:
+            r = rows[0]
+            same = (r["lobby_id"] or None) == lobby_id and (r["server_id"] or None) == server_id
+            if same and at - float(r["last_seen"]) <= gap:
+                self._write("UPDATE lobby_sightings SET last_seen = ? WHERE id = ?", (at, r["id"]))
+                return int(r["id"])
+        return self._write(
+            "INSERT INTO lobby_sightings (steamid, lobby_id, server_id, game_id, game_name, first_seen, last_seen) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (steamid, lobby_id, server_id, game_id, game_name, at, at),
+        )
+
+    def lobby_sightings(self, steamids: Iterable[str] | None = None, since: float | None = None) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM lobby_sightings WHERE 1=1"
+        params: list[Any] = []
+        ids = list(steamids or [])
+        if ids:
+            sql += f" AND steamid IN ({','.join('?' for _ in ids)})"
+            params.extend(ids)
+        if since is not None:
+            sql += " AND last_seen >= ?"
+            params.append(since)
+        return [
+            {
+                "steamid": r["steamid"],
+                "lobby": r["lobby_id"],
+                "server": r["server_id"],
+                "game_id": r["game_id"],
+                "game": r["game_name"],
+                "start": float(r["first_seen"]),
+                "end": float(r["last_seen"]),
+            }
+            for r in self._query(sql + " ORDER BY first_seen", params)
+        ]
+
+    PROFILE_TABLES = (
+        "profiles", "presence", "status_events", "game_sessions", "profile_history", "events",
+        "snapshots", "playtime_log", "activity_points", "library_checks", "lobby_sightings",
+    )
+
+    def purge(self, steamid: str) -> None:
+        """Delete everything stored about one profile."""
+        with self.transaction() as conn:
+            for table in self.PROFILE_TABLES:
+                conn.execute(f"DELETE FROM {table} WHERE steamid = ?", (steamid,))
 
     # ------------------------------------------------------------------ #
     # Diagnostics
@@ -666,6 +817,9 @@ class Database:
             "snapshots",
             "playtime_log",
             "activity_points",
+            "tracker_runs",
+            "library_checks",
+            "lobby_sightings",
         ):
             out[table] = self._query(f"SELECT COUNT(*) AS n FROM {table}")[0]["n"]
         return out

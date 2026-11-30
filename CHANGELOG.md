@@ -1,5 +1,38 @@
 # Changelog
 
+## 3.2.0
+
+### Added
+- **Play while appearing offline.** Library playtime is now read with a time stamp for every check, so the
+  tracker knows between which two reads a game's playtime grew. Growth that visible play cannot explain, while
+  the profile showed as offline, is play in Steam's Invisible status or offline mode. Achievement unlocks and
+  "last played" times in that period confirm it. A two-hour tolerance covers Steam reporting playtime late.
+  The play is drawn on the timeline (hatched, "estimated"), counted as active time in every chart, in
+  "online today" and in the timezone estimate, announced as a `hidden` event and shown on the profile tiles.
+- **Tracker downtime is recorded as unknown, never as offline.** Every tracker run is stored with a heartbeat.
+  When the tracker restarts after a stop, wakes up after the computer slept, or Steam was unreachable for more
+  than a few polls, a gap event with the reason is written ("Tracker was not running for 1d 7h"), shown in
+  every profile's history, and the time appears as *not tracked* in the charts. Rhythm ends next to a gap
+  are marked open and are left out of "usually logs off around ...".
+- **Day by day** chart: the last 14 days, every stretch in its state (in game, online, away, offline, played
+  while appearing offline, not tracked), with tooltips and a table view.
+- **Who plays together.** Lobby and game-server IDs from the presence data are stored; tracked profiles in the
+  same lobby or on the same server are playing together (live `together` event and notification, tile badge).
+  Friends playing the same game at the same time for 20+ minutes count as "likely". Shown on the profile, in
+  Compare and in the CLI report.
+- **Friends' countries** as a timezone cross-check: once a day the countries of up to 500 friends are counted
+  (only the totals are stored). When the profile shows no country, or one that does not fit, the country most
+  friends are in can confirm the estimate. New `collect.friend_countries` setting.
+- **Friendship times** (`friend_since`) as a fourth, low-weight timezone source.
+- The profile **state/province** (US and Canada) narrows the profile country's timezones.
+- CLI: the report has a "Hidden play & tracking gaps" and a "Plays together with" section, `stats` shows hidden
+  play, the live dashboard shows who is playing together and recent hidden play.
+
+### Changed
+- Every analysis (report, web app, CLI, engine) reads its inputs through one evidence module.
+- `remove --purge` and "delete its data" also remove the new tables.
+- Database schema version 3 (migrated automatically).
+
 ## 3.1.0
 
 ### Added
