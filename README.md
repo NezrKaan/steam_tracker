@@ -1,9 +1,7 @@
 # Steam Tracker v3
 
 > **Lavirent Challenge 0.1, a free OSINT CTF, opens at 18:00 UK time on Tuesday 1 December 2026.**
-> Work out where two photographs were taken, then follow a trail of clues. It runs in the browser with
-> nothing to install, everyone who finishes goes on a public board, and there are two prizes for finishers
-> until 31 December. Made by the maintainer of this repo.
+> There are two hoodie prizes for finishers until 31 December. Made by the maintainer of this repo.
 >
 > **[Play at ctf.lavirent.com →](https://ctf.lavirent.com/play)** · [Board](https://ctf.lavirent.com/board) · [Rules](https://ctf.lavirent.com/rules)
 
