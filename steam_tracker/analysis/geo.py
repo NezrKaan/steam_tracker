@@ -331,6 +331,79 @@ def country_offsets(code: str | None, at_ts: float) -> list[float]:
     return sorted(offsets)
 
 
+# Steam's `locstatecode` for countries spanning several timezones. Only the United States and
+# Canada are covered: Steam uses postal abbreviations there, which makes the mapping reliable.
+# States split between zones list every zone they use.
+_ET, _CT, _MT, _PT = "America/New_York", "America/Chicago", "America/Denver", "America/Los_Angeles"
+REGION_ZONES: dict[tuple[str, str], tuple[str, ...]] = {
+    **{("US", code): (_ET,) for code in (
+        "CT", "DE", "DC", "GA", "ME", "MD", "MA", "NH", "NJ", "NY", "NC", "OH", "PA", "RI", "SC", "VT", "VA", "WV",
+    )},
+    **{("US", code): (_ET, _CT) for code in ("FL", "IN", "KY", "MI", "TN")},
+    **{("US", code): (_CT,) for code in ("AL", "AR", "IL", "IA", "LA", "MN", "MS", "MO", "OK", "WI")},
+    **{("US", code): (_CT, _MT) for code in ("TX", "KS", "NE", "ND", "SD")},
+    **{("US", code): (_MT,) for code in ("CO", "MT", "NM", "UT", "WY")},
+    ("US", "ID"): (_MT, _PT),
+    ("US", "OR"): (_PT, _MT),
+    ("US", "AZ"): ("America/Phoenix",),
+    **{("US", code): (_PT,) for code in ("CA", "NV", "WA")},
+    ("US", "AK"): ("America/Anchorage",),
+    ("US", "HI"): ("Pacific/Honolulu",),
+    ("US", "PR"): ("America/Puerto_Rico",),
+    ("US", "GU"): ("Pacific/Guam",),
+    ("CA", "BC"): ("America/Vancouver",),
+    ("CA", "AB"): ("America/Edmonton",),
+    ("CA", "SK"): ("America/Regina",),
+    ("CA", "MB"): ("America/Winnipeg",),
+    ("CA", "ON"): ("America/Toronto", "America/Winnipeg"),
+    ("CA", "QC"): ("America/Toronto",),
+    ("CA", "NB"): ("America/Moncton",),
+    ("CA", "NS"): ("America/Halifax",),
+    ("CA", "PE"): ("America/Halifax",),
+    ("CA", "NL"): ("America/St_Johns",),
+    ("CA", "YT"): ("America/Whitehorse",),
+    ("CA", "NT"): ("America/Yellowknife",),
+    ("CA", "NU"): ("America/Iqaluit", "America/Winnipeg", "America/Edmonton"),
+}
+
+REGION_NAMES: dict[tuple[str, str], str] = {
+    ("US", "AL"): "Alabama", ("US", "AK"): "Alaska", ("US", "AZ"): "Arizona", ("US", "AR"): "Arkansas",
+    ("US", "CA"): "California", ("US", "CO"): "Colorado", ("US", "CT"): "Connecticut", ("US", "DE"): "Delaware",
+    ("US", "DC"): "District of Columbia", ("US", "FL"): "Florida", ("US", "GA"): "Georgia", ("US", "HI"): "Hawaii",
+    ("US", "ID"): "Idaho", ("US", "IL"): "Illinois", ("US", "IN"): "Indiana", ("US", "IA"): "Iowa",
+    ("US", "KS"): "Kansas", ("US", "KY"): "Kentucky", ("US", "LA"): "Louisiana", ("US", "ME"): "Maine",
+    ("US", "MD"): "Maryland", ("US", "MA"): "Massachusetts", ("US", "MI"): "Michigan", ("US", "MN"): "Minnesota",
+    ("US", "MS"): "Mississippi", ("US", "MO"): "Missouri", ("US", "MT"): "Montana", ("US", "NE"): "Nebraska",
+    ("US", "NV"): "Nevada", ("US", "NH"): "New Hampshire", ("US", "NJ"): "New Jersey", ("US", "NM"): "New Mexico",
+    ("US", "NY"): "New York", ("US", "NC"): "North Carolina", ("US", "ND"): "North Dakota", ("US", "OH"): "Ohio",
+    ("US", "OK"): "Oklahoma", ("US", "OR"): "Oregon", ("US", "PA"): "Pennsylvania", ("US", "RI"): "Rhode Island",
+    ("US", "SC"): "South Carolina", ("US", "SD"): "South Dakota", ("US", "TN"): "Tennessee", ("US", "TX"): "Texas",
+    ("US", "UT"): "Utah", ("US", "VT"): "Vermont", ("US", "VA"): "Virginia", ("US", "WA"): "Washington",
+    ("US", "WV"): "West Virginia", ("US", "WI"): "Wisconsin", ("US", "WY"): "Wyoming", ("US", "PR"): "Puerto Rico",
+    ("US", "GU"): "Guam",
+    ("CA", "BC"): "British Columbia", ("CA", "AB"): "Alberta", ("CA", "SK"): "Saskatchewan", ("CA", "MB"): "Manitoba",
+    ("CA", "ON"): "Ontario", ("CA", "QC"): "Quebec", ("CA", "NB"): "New Brunswick", ("CA", "NS"): "Nova Scotia",
+    ("CA", "PE"): "Prince Edward Island", ("CA", "NL"): "Newfoundland and Labrador", ("CA", "YT"): "Yukon",
+    ("CA", "NT"): "Northwest Territories", ("CA", "NU"): "Nunavut",
+}
+
+
+def region_offsets(country: str | None, region: str | None, at_ts: float) -> list[float]:
+    """UTC offsets used in a state/province, or [] when it isn't mapped."""
+    if not country or not region:
+        return []
+    zones = REGION_ZONES.get((country.upper(), str(region).upper()))
+    if not zones:
+        return []
+    return sorted({v for z in zones if (v := zone_offset_hours(z, at_ts)) is not None})
+
+
+def region_name(country: str | None, region: str | None) -> str | None:
+    if not country or not region:
+        return None
+    return REGION_NAMES.get((country.upper(), str(region).upper()))
+
+
 def regions_for_offset(offset: float, at_ts: float, limit: int = 6, lang: str = "en") -> list[str]:
     """Example places that use a given UTC offset at a moment in time (major first)."""
     exact: list[tuple[bool, str]] = []

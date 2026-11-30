@@ -15,7 +15,7 @@ from typing import Any
 
 from steam_tracker.database import Database, to_iso
 
-from .demo_data import DEMO_PLAYERS, GAMES, build_demo
+from .demo_data import DEMO_PLAYERS, GAMES, LOBBY, build_demo
 from .fakes import FakeSteam, summary
 
 # Live state for each demo player when the demo starts: (personastate, appid or None, minutes in that state, flags)
@@ -24,8 +24,10 @@ LIVE = {
     "mira.exe": (1, None, 23, 0),
     "Brickwall": (3, None, 41, 0),
     "QuietFox": (0, None, 0, 0),
-    "nocturne": (1, 578080, 138, 0),
+    "nocturne": (1, 730, 52, 0),
 }
+# Kestrel and nocturne are in the same Counter-Strike 2 lobby right now.
+LIVE_LOBBY = {"Kestrel", "nocturne"}
 
 # An untracked profile, for the Lookup page: only Steam knows about it.
 LOOKUP_ID = "76561198100000009"
@@ -63,6 +65,8 @@ def make_live(db: Database, steam: FakeSteam, now: float, *, write: bool = True)
                        lastlogoff=int(now - (minutes + 600) * 60) if state else int(now - 5 * 3600))
         if not p.country:
             live.pop("loccountrycode", None)
+        if p.name in LIVE_LOBBY and appid:
+            live["lobbysteamid"] = LOBBY
         steam.set(live)
         if not write:
             continue

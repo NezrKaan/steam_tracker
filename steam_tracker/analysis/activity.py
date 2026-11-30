@@ -289,10 +289,33 @@ class DayWindow:
     first: float  # hours after the day start (day_start_hour), e.g. 13.5 = 18:30 for a 05:00 start
     last: float
     online: float  # seconds
+    first_open: bool = False  # the tracker was not watching right before `first`: may have started earlier
+    last_open: bool = False  # ... right after `last`: may have stayed online longer
 
     @property
     def date(self) -> str:
         return day_label(self.day)
+
+
+def _watched_at(coverage: Sequence[tuple[float, float]], t: float) -> bool:
+    lo, hi = 0, len(coverage)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if coverage[mid][1] < t:
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo < len(coverage) and coverage[lo][0] <= t <= coverage[lo][1]
+
+
+def coverage_of(rows: Iterable[PresenceRow], gap: float = MERGE_GAP) -> list[tuple[float, float]]:
+    spans: list[list[float]] = []
+    for r in sorted(rows, key=lambda x: x.started_at):
+        if spans and r.started_at - spans[-1][1] <= gap:
+            spans[-1][1] = max(spans[-1][1], r.ended_at)
+        else:
+            spans.append([r.started_at, r.ended_at])
+    return [(a, b) for a, b in spans]
 
 
 def daily_windows(
@@ -302,8 +325,12 @@ def daily_windows(
 
     A day's window is built from the online stretches that *start* in it, so a session that
     runs past midnight - or past 05:00 for a night owl - belongs to the evening it started and
-    does not make the next day look like it began at 05:00."""
+    does not make the next day look like it began at 05:00.
+
+    An end is "open" when the tracker was not watching on the other side of it (stopped or
+    unreachable): the real first/last online time is unknown there."""
     shift = offset_hours * HOUR - day_start_hour * HOUR
+    coverage = coverage_of(rows)
     online: dict[int, float] = defaultdict(float)
     stretches: list[list[float]] = []
     for row in sorted(rows, key=lambda r: r.started_at):
@@ -319,17 +346,34 @@ def daily_windows(
             seg_end = min(end, (day + 1) * DAY)
             online[day] += seg_end - t
             t = seg_end
-    windows: dict[int, list[float]] = {}
+    windows: dict[int, list[Any]] = {}
     for start, end in stretches:
         day = int((start + shift) // DAY)
-        w = windows.setdefault(day, [float("inf"), 0.0])
-        w[0] = min(w[0], (start + shift - day * DAY) / HOUR)
-        w[1] = max(w[1], min(24.0, (end + shift - day * DAY) / HOUR))
+        w = windows.setdefault(day, [float("inf"), 0.0, False, False])
+        first = (start + shift - day * DAY) / HOUR
+        last = min(24.0, (end + shift - day * DAY) / HOUR)
+        if first < w[0]:
+            w[0], w[2] = first, not _watched_at(coverage, start - 1)
+        if last > w[1]:
+            w[1], w[3] = last, not _watched_at(coverage, end + 1)
     return [
-        DayWindow(day, w[0], w[1], online[day])
+        DayWindow(day, w[0], w[1], online[day], first_open=w[2], last_open=w[3])
         for day, w in sorted(windows.items())
         if online.get(day, 0.0) >= min_online
     ]
+
+
+def split_by_day(intervals: Iterable[tuple[float, float]], shift_seconds: float) -> dict[int, list[tuple[float, float]]]:
+    """[start, end) intervals cut at day boundaries of a shifted clock, as hours of the day."""
+    out: dict[int, list[tuple[float, float]]] = defaultdict(list)
+    for a, b in intervals:
+        t, stop = a + shift_seconds, b + shift_seconds
+        while t < stop:
+            day = int(t // DAY)
+            end = min(stop, (day + 1) * DAY)
+            out[day].append(((t - day * DAY) / HOUR, (end - day * DAY) / HOUR))
+            t = end
+    return dict(out)
 
 
 SESSION_BUCKETS = ((0, 15 * 60), (15 * 60, 30 * 60), (30 * 60, HOUR), (HOUR, 2 * HOUR), (2 * HOUR, 4 * HOUR), (4 * HOUR, None))

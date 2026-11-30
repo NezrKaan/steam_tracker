@@ -49,7 +49,10 @@ def test_ban_record_is_a_warning(demo):
 
 
 def test_every_insight_names_a_chart_that_exists(demo):
-    known = {"daily", "rhythm", "hourly", "heatmap", "timezone", "games", "sessions", "clients", "library", "points", None}
+    known = {
+        "daily", "rhythm", "hourly", "heatmap", "timezone", "games", "sessions", "clients", "library", "points",
+        "strips", "together", "friends", None,
+    }
     for p in DEMO_PLAYERS:
         for insight in _insights(demo, p.name).values():
             assert insight.chart in known, (p.name, insight.id, insight.chart)

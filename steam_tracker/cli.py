@@ -455,11 +455,8 @@ def remove(targets: tuple[str, ...], config_path: Path, purge: bool) -> None:
         config.save()
     if purge and removed and db is not None:
         if click.confirm(f"Permanently delete stored history for {len(removed)} profile(s)?", default=False):
-            with db.transaction() as conn:
-                for sid in removed:
-                    for table in ("profiles", "presence", "status_events", "game_sessions", "profile_history",
-                                  "events", "snapshots", "playtime_log", "activity_points"):
-                        conn.execute(f"DELETE FROM {table} WHERE steamid = ?", (sid,))
+            for sid in removed:
+                db.purge(sid)
             console.print(Text("History deleted.", style="muted"))
     if db:
         db.close()
@@ -749,21 +746,24 @@ def stats(config_path: Path, days: int) -> None:
         return
     now = time.time()
     since = now - days * 86400
-    table = simple_table("Player", "Observed", "Online/day", "In game/day", "Sessions", "Top game", "Timezone", "Last online")
-    from .analysis.timezone import estimate_timezone
+    table = simple_table(
+        "Player", "Observed", "Online/day", "In game/day", "Hidden", "Sessions", "Top game", "Timezone", "Last online"
+    )
+    from .evidence import gather
 
     with console.status("Analysing…"):
         for sid in config.target_users:
             stored = db.get_profile(sid)
-            name = Player.from_api(stored[0]).name if stored else sid
-            country = Player.from_api(stored[0]).country if stored else None
-            rows = db.presence(sid, since=since)
+            player = Player.from_api(stored[0]) if stored else None
+            name = player.name if player else sid
+            ev = gather(
+                db, sid, since=since, until=now,
+                country=player.country if player else None, region=player.region if player else None, gaps=False,
+            )
+            rows = ev.rows
             a = summarize_presence(rows)
             s = summarize_sessions(db.sessions(sid, since=since), now=now, last_seen=stored[1] if stored else None)
-            points: dict[str, list[float]] = {}
-            for source, at in db.activity_points(sid):
-                points.setdefault("achievements" if source == "achievement" else source, []).append(at)
-            tz = estimate_timezone(rows, points, country=country, iterations=60)
+            tz = ev.estimate(iterations=60)
             top = a.games[0][0] if a.games else (s.per_game[0][0] if s.per_game else DASH)
             tz_text = Text(tz.label) if tz.local_offset is not None else Text(DASH, style="muted")
             if tz.local_offset is not None:
@@ -774,13 +774,20 @@ def stats(config_path: Path, days: int) -> None:
                 f"{a.days:.1f} d" if a.observed else DASH,
                 fmt.hours(a.per_day(a.online)) if a.observed else DASH,
                 fmt.hours(a.per_day(a.in_game)) if a.observed else DASH,
+                fmt.hours(ev.hidden_seconds) if ev.hidden else Text(DASH, style="muted"),
                 str(s.count) if s.count else DASH,
                 Text(top, overflow="ellipsis"),
                 tz_text,
                 fmt.ago(last_online, now) if last_online else DASH,
             )
     console.print(table)
-    console.print(Text(f"Last {days} days · timezone confidence shown next to each estimate.", style="muted"))
+    console.print(
+        Text(
+            f"Last {days} days · timezone confidence shown next to each estimate · "
+            "Hidden: play while appearing offline (estimated from library playtime, included in Online/day).",
+            style="muted",
+        )
+    )
     db.close()
 
 
@@ -795,6 +802,8 @@ EXPORT_TABLES = {
     "events": "SELECT * FROM events",
     "playtime_log": "SELECT * FROM playtime_log",
     "activity_points": "SELECT * FROM activity_points",
+    "library_checks": "SELECT * FROM library_checks",
+    "lobby_sightings": "SELECT * FROM lobby_sightings",
     "profiles": "SELECT steamid, updated_at, snapshot_json FROM profiles",
 }
 

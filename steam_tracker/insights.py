@@ -42,6 +42,19 @@ T: dict[str, dict[str, str]] = {
         "tz_near": "Likely timezone {label} ({conf} confidence): activity timing ({activity}) is consistent with the profile country ({country}).",
         "tz_mismatch": "Activity timing points to {label} ({conf} confidence), but the profile country {country} uses {country_zones}. The country may be outdated or the player keeps unusual hours.",
         "tz_only": "Activity timing suggests {label} ({conf} confidence), likely range {range}. This assumes a typical sleep schedule.",
+        "tz_friends": "Likely timezone {label} ({conf} confidence): activity timing is consistent with where most friends are ({country}, {share} of friends with a public country).",
+        "tz_friends_profile": " The profile country ({profile}) does not match.",
+        "hidden": "Played about {total} while appearing offline{games}. Found by comparing library playtime and achievement unlocks with the times the profile showed as offline; this time is counted as active everywhere.",
+        "hidden_games": " (mostly {game})",
+        "untracked": "The tracker was not watching for {total} in this period ({count}, longest {longest}). That time is shown as unknown and is never counted as offline.",
+        "gaps_one": "1 gap",
+        "gaps_many": "{n} gaps",
+        "together_confirmed": "Plays together with {name} most: {total} in {sessions} (seen in the same lobby or server).",
+        "together_likely": "Probably plays together with {name}: friends playing the same game at the same time for {total} in {sessions}.",
+        "sessions_one": "1 session",
+        "sessions_many": "{n} sessions",
+        "friends_country": "{pct} of friends with a public country are in {country} ({n} of {total}).",
+        "friends_spread": "Friends are spread across countries; the most common is {country} ({pct}).",
         "conf_high": "high",
         "conf_medium": "medium",
         "conf_low": "low",
@@ -92,6 +105,19 @@ T: dict[str, dict[str, str]] = {
         "tz_near": "Muhtemel saat dilimi {label} ({conf} güven): aktivite saatleri ({activity}) profildeki ülkeyle ({country}) tutarlı.",
         "tz_mismatch": "Aktivite saatleri {label} gösteriyor ({conf} güven), ama profildeki ülke {country} ({country_zones}). Ülke bilgisi eski olabilir ya da oyuncu alışılmadık saatlerde aktif.",
         "tz_only": "Aktivite saatlerine göre {label} ({conf} güven), olası aralık {range}. Bu tahmin olağan bir uyku düzeni varsayar.",
+        "tz_friends": "Muhtemel saat dilimi {label} ({conf} güven): aktivite saatleri arkadaşlarının çoğunun bulunduğu yerle tutarlı ({country}, ülkesi görünen arkadaşların {share} kadarı).",
+        "tz_friends_profile": " Profildeki ülke ({profile}) uyuşmuyor.",
+        "hidden": "Çevrimdışı görünürken yaklaşık {total} oynadı{games}. Kütüphanedeki oynama süresi ve başarım saatleri, profilin çevrimdışı göründüğü saatlerle karşılaştırılarak bulundu; bu süre her yerde aktif zamana sayılıyor.",
+        "hidden_games": " (çoğunlukla {game})",
+        "untracked": "Bu dönemde takip toplam {total} yapılamadı ({count}, en uzunu {longest}). Bu süre bilinmiyor olarak gösteriliyor ve asla çevrimdışı sayılmıyor.",
+        "gaps_one": "1 boşluk",
+        "gaps_many": "{n} boşluk",
+        "together_confirmed": "En çok {name} ile birlikte oynuyor: {sessions} içinde toplam {total} (aynı lobide veya sunucuda görüldüler).",
+        "together_likely": "Muhtemelen {name} ile birlikte oynuyor: arkadaşlar, {sessions} içinde toplam {total} aynı anda aynı oyunu oynadı.",
+        "sessions_one": "1 oturum",
+        "sessions_many": "{n} oturum",
+        "friends_country": "Ülkesi görünen arkadaşlarının {pct} kadarı {country} ülkesinde ({total} kişiden {n}).",
+        "friends_spread": "Arkadaşları farklı ülkelere dağılmış; en yaygın ülke {country} ({pct}).",
         "conf_high": "yüksek",
         "conf_medium": "orta",
         "conf_low": "düşük",
@@ -217,12 +243,22 @@ def build_insights(r: ReportData, lang: str = "en") -> list[Insight]:
     if tz is not None and tz.local_offset is not None:
         conf = _t(lang, f"conf_{tz.confidence}") if tz.confidence in ("high", "medium", "low") else tz.confidence
         country = geo.country_name(tz.country, lang) or ""
+        place = country
+        if tz.region:
+            place = f"{geo.region_name(tz.country, tz.region) or tz.region}, {country}"
         if tz.country_match:
             key = "tz_match" if tz.offset is not None and abs(tz.local_offset - tz.offset) < 0.01 else "tz_near"
-            text = _t(lang, key, label=tz.label, conf=conf, country=country, activity=tz.activity_label)
+            text = _t(lang, key, label=tz.label, conf=conf, country=place, activity=tz.activity_label)
+        elif tz.corroboration == "friends":
+            text = _t(
+                lang, "tz_friends", label=tz.label, conf=conf,
+                country=geo.country_name(tz.friends_country, lang) or tz.friends_country, share=pct(tz.friends_share or 0, lang),
+            )
+            if tz.country_match is False:
+                text += _t(lang, "tz_friends_profile", profile=place)
         elif tz.country_match is False:
             zones = ", ".join(geo.format_offset(o) for o in tz.country_offsets[:3])
-            text = _t(lang, "tz_mismatch", label=tz.label, conf=conf, country=country, country_zones=zones)
+            text = _t(lang, "tz_mismatch", label=tz.label, conf=conf, country=place, country_zones=zones)
         else:
             text = _t(lang, "tz_only", label=tz.label, conf=conf, range=tz.range_label)
         tone = "notable" if tz.confidence == "high" else "neutral"
@@ -266,9 +302,10 @@ def build_insights(r: ReportData, lang: str = "en") -> list[Insight]:
             )
 
     windows = daily_windows(rows, offset) if rows else []
-    if len(windows) >= 4:
-        firsts = [w.first for w in windows]
-        lasts = [w.last for w in windows]
+    # Only ends the tracker actually saw: a day cut short by downtime says nothing about bedtime.
+    firsts = [w.first for w in windows if not w.first_open]
+    lasts = [w.last for w in windows if not w.last_open]
+    if len(firsts) >= 4 and len(lasts) >= 4:
         first = statistics.median(firsts) + 5
         last = statistics.median(lasts) + 5
         text = _t(lang, "typical_day", first=clock(_round_quarter(first)), last=clock(_round_quarter(last)), clock=clock_label)
@@ -315,6 +352,25 @@ def build_insights(r: ReportData, lang: str = "en") -> list[Insight]:
             wd_share, we_share = share(range(0, 5)), share(range(5, 7))
             if we_share >= 0.2 and wd_share <= 0.3 * we_share:
                 out.append(Insight("work_hours", "schedule", "notable", _t(lang, "work_hours"), "heatmap"))
+
+    # -- coverage: hidden play and tracker gaps ---------------------------------
+    hidden_total = sum(h.seconds for h in r.hidden)
+    if hidden_total >= 15 * 60:
+        games: dict[str, float] = {}
+        for h in r.hidden:
+            if h.game:
+                games[h.game] = games.get(h.game, 0.0) + h.seconds
+        main_game = max(games.items(), key=lambda kv: kv[1]) if games else None
+        extra = _t(lang, "hidden_games", game=main_game[0]) if main_game and main_game[1] / hidden_total >= 0.5 else ""
+        out.append(Insight("hidden", "activity", "notable", _t(lang, "hidden", total=dur(hidden_total, lang), games=extra), "strips"))
+    gap_total = sum(g.seconds for g in r.gaps)
+    if gap_total >= 30 * 60 and r.gaps:
+        n = len(r.gaps)
+        count = _t(lang, "gaps_one") if n == 1 else _t(lang, "gaps_many", n=n)
+        longest = max(g.seconds for g in r.gaps)
+        out.append(
+            Insight("untracked", "data", "neutral", _t(lang, "untracked", total=dur(gap_total, lang), count=count, longest=dur(longest, lang)), "strips")
+        )
 
     # -- volume & trend --------------------------------------------------------
     if a is not None and a.observed >= 6 * HOUR and a.online > 0:
@@ -428,6 +484,29 @@ def build_insights(r: ReportData, lang: str = "en") -> list[Insight]:
         times = _t(lang, "times_one") if count == 1 else _t(lang, "times_many", n=count)
         latest = recent_names[0]
         out.append(Insight("names", "profile", "notable", _t(lang, "names", count=times, old=latest[1], new=latest[2]), None))
+
+    if r.partners:
+        best = r.partners[0]
+        if best.seconds >= 20 * 60 or best.confirmed_seconds > 0:
+            sessions = _t(lang, "sessions_one") if best.sessions == 1 else _t(lang, "sessions_many", n=best.sessions)
+            key = "together_confirmed" if best.basis == "confirmed" else "together_likely"
+            out.append(
+                Insight("together", "profile", "notable" if best.basis == "confirmed" else "neutral",
+                        _t(lang, key, name=best.name, total=dur(best.seconds, lang), sessions=sessions), "together")
+            )
+
+    fc = r.friend_countries or {}
+    countries = {str(k): int(v) for k, v in (fc.get("countries") or {}).items() if v}
+    with_country = sum(countries.values())
+    if with_country >= 5:
+        top_code, top_n = max(countries.items(), key=lambda kv: kv[1])
+        top_name = geo.country_name(top_code, lang) or top_code
+        top_share = top_n / with_country
+        if top_share >= 0.4:
+            line = _t(lang, "friends_country", pct=pct(top_share, lang), country=top_name, n=top_n, total=with_country)
+        else:
+            line = _t(lang, "friends_spread", country=top_name, pct=pct(top_share, lang))
+        out.append(Insight("friend_countries", "profile", "neutral", line, "friends"))
 
     added = sum(1 for e in r.friend_changes if e["data"].get("change") == "added")
     removed = sum(1 for e in r.friend_changes if e["data"].get("change") == "removed")

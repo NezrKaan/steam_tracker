@@ -26,6 +26,8 @@ EVENT_KINDS = (
     "friends",
     "library",
     "achievements",
+    "together",
+    "hidden",
     "alert",
 )
 
@@ -85,6 +87,8 @@ class CollectConfig(BaseModel):
     library: bool = True
     achievements: bool = True
     achievement_games: int = Field(default=30, ge=0, le=500)
+    # Country counts of the friend list (only the totals are stored, never who the friends are).
+    friend_countries: bool = True
 
 
 class TrackerConfig(BaseModel):
@@ -98,7 +102,7 @@ class TrackerConfig(BaseModel):
     display_timezone: str = "local"
     notifiers: list[NotifierConfig] = Field(default_factory=list)
     notify_events: list[str] = Field(
-        default_factory=lambda: ["status", "game", "profile", "bans", "level", "friends", "alert"]
+        default_factory=lambda: ["status", "game", "profile", "bans", "level", "friends", "together", "hidden", "alert"]
     )
     alert_rules: list[AlertRule] = Field(default_factory=list)
     track_profile_changes: bool = True
@@ -229,6 +233,7 @@ class TrackerConfig(BaseModel):
                 "library": True,
                 "achievements": True,
                 "achievement_games": 30,
+                "friend_countries": True,
             },
             "display_timezone": "local",
             "notifiers": [
@@ -240,7 +245,7 @@ class TrackerConfig(BaseModel):
                 },
                 {"type": "telegram", "enabled": False, "bot_token": "123456:ABC...", "chat_id": "@channel"},
             ],
-            "notify_events": ["status", "game", "profile", "bans", "level", "friends", "alert"],
+            "notify_events": ["status", "game", "profile", "bans", "level", "friends", "together", "hidden", "alert"],
             "alert_rules": [
                 {"name": "Late-night gaming", "match": {"event_kind": "game", "between_hours": [1, 6]}}
             ],
