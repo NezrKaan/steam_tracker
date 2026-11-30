@@ -259,4 +259,4 @@ You are responsible for complying with the Steam Web API Terms of Use and applic
 
 ## License
 
-MIT. Author: NezrKaan - <https://nezrkaan.com>
+MIT, see [LICENSE](LICENSE). Author: NezrKaan - <https://nezrkaan.com>
