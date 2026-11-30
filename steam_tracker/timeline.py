@@ -23,6 +23,8 @@ TIMELINE_KINDS = (
     "hidden",
     "gap",
 )
+# events about games rather than daily activity; shown only with game details on (show_games)
+GAME_KINDS = frozenset({"level", "library", "playtime", "achievements"})
 
 
 @dataclass(frozen=True)

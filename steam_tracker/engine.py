@@ -31,7 +31,7 @@ from itertools import combinations
 from typing import Any
 
 from . import fmt
-from .analysis.activity import online_seconds
+from .analysis.activity import first_online, online_seconds
 from .analysis.hidden import HiddenPlay, apply_hidden
 from .analysis.timezone import TimezoneEstimate
 from .collectors import DeepCollector, DeepEvent, bans_clean
@@ -49,6 +49,7 @@ TZ_REFRESH_SECONDS = 15 * 60
 TZ_HISTORY_DAYS = 120
 TOGETHER_RESET = 10 * 60  # a pair apart for longer than this starts a new "together" event
 HIDDEN_RECENT = 3 * 3600  # hidden play that ended this recently is reported live
+FIRST_LOOKBACK = 12 * 3600  # how far before midnight "first online today" looks for its stretch
 
 # event kind -> notify_events key
 _NOTIFY_KEYS = {
@@ -132,6 +133,8 @@ class TargetView:
     hidden_today: float = 0.0  # seconds played today while appearing offline (included in today_online)
     hidden_last: dict[str, Any] | None = None  # latest hidden play: {game, start, end}
     together: list[str] = field(default_factory=list)  # tracked profiles in the same lobby/server now
+    first_today: float | None = None  # when they first came online today (None: online since before midnight)
+    first_today_exact: bool = False  # False: already online when tracking resumed, so then or earlier
 
     @property
     def sort_key(self) -> tuple:
@@ -184,6 +187,7 @@ class _Target:
     session_started: float | None = None
     session_exact: bool = False
     today_online: float = 0.0
+    first_today: tuple[float, bool] | None = None
     next_deep_at: float = 0.0
     tz: TimezoneEstimate | None = None
     tz_at: float = 0.0
@@ -784,10 +788,12 @@ class Tracker:
         with self._lock:
             targets = list(self._targets.values())
         for t in targets:
-            rows = self.db.presence(t.steamid, since=start)
+            # from the evening before, so a stretch that started before midnight is seen whole
+            rows = self.db.presence(t.steamid, since=start - FIRST_LOOKBACK)
             if t.hidden:
                 rows = apply_hidden(rows, t.hidden)
             t.today_online = online_seconds(rows, start, now)
+            t.first_today = first_online(rows, start, now)
 
     # ------------------------------------------------------------------ #
     # Main loop
@@ -877,6 +883,8 @@ class Tracker:
                         hidden_today=_hidden_today(t.hidden, self.clock()),
                         hidden_last=_hidden_last(t.hidden),
                         together=self.together_now(t.steamid),
+                        first_today=t.first_today[0] if t.first_today else None,
+                        first_today_exact=bool(t.first_today and t.first_today[1]),
                     )
                 )
             return sorted(out, key=lambda v: v.sort_key)

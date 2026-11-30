@@ -14,6 +14,8 @@ from ..models import PersonaState
 HOUR = 3600
 DAY = 86400
 MERGE_GAP = 180  # seconds; adjacent online intervals closer than this form one streak
+TRACKED_DAY = 12 * HOUR  # a day counts as tracked when at least this much of it was observed
+ACTIVE_DAY = 600  # ... and as active with at least this much time online
 
 
 def iter_hour_segments(start: float, end: float, offset_seconds: float = 0.0) -> Iterator[tuple[int, int, float]]:
@@ -175,10 +177,10 @@ def summarize_presence(rows: Sequence[PresenceRow], offset_hours: float = 0.0) -
     summary.games = sorted(games.items(), key=lambda kv: kv[1], reverse=True)
     summary.clients = dict(sorted(clients.items(), key=lambda kv: kv[1], reverse=True))
     summary.states = dict(states)
-    summary.observed_days = sum(1 for v in observed_by_day.values() if v >= 2 * HOUR)
+    summary.observed_days = sum(1 for v in observed_by_day.values() if v >= TRACKED_DAY)
     # counted over the same days as observed_days, so "active / observed" never exceeds 100 %
     summary.active_days = sum(
-        1 for day, v in online_by_day.items() if v >= 300 and observed_by_day.get(day, 0) >= 2 * HOUR
+        1 for day, v in online_by_day.items() if v >= ACTIVE_DAY and observed_by_day.get(day, 0) >= TRACKED_DAY
     )
     return summary
 
@@ -318,6 +320,31 @@ def coverage_of(rows: Iterable[PresenceRow], gap: float = MERGE_GAP) -> list[tup
     return [(a, b) for a, b in spans]
 
 
+def first_online(rows: Sequence[PresenceRow], start: float, end: float) -> tuple[float, bool] | None:
+    """When they first came online in [start, end), and whether the tracker saw it happen.
+
+    False means they were already online when tracking resumed, so they came online at that
+    time or earlier. None when they were not online in the window, or when its first online
+    stretch is carried over from before `start` (a late night that ran past midnight): the
+    day's online time then started the day before and there is no clean "first online today".
+    Pass rows from a while before `start` so such a stretch is recognised."""
+    stretch: list[float] | None = None
+    for row in sorted(rows, key=lambda r: r.started_at):
+        if row.state == 0 or row.ended_at <= row.started_at:
+            continue
+        if row.started_at >= end:
+            break
+        if stretch and row.started_at - stretch[1] <= MERGE_GAP:
+            stretch[1] = max(stretch[1], row.ended_at)
+            continue
+        if stretch and stretch[1] > start:
+            return None  # the first stretch reaching into the window began before it
+        if row.started_at >= start:
+            return row.started_at, _watched_at(coverage_of(rows), row.started_at - 1)
+        stretch = [row.started_at, row.ended_at]
+    return None
+
+
 def daily_windows(
     rows: Sequence[PresenceRow], offset_hours: float = 0.0, day_start_hour: int = 5, min_online: float = 600
 ) -> list[DayWindow]:
@@ -361,6 +388,38 @@ def daily_windows(
         for day, w in sorted(windows.items())
         if online.get(day, 0.0) >= min_online
     ]
+
+
+@dataclass
+class TypicalDay:
+    first: float  # median first time online to the quarter hour, hours after 00:00 (may exceed 24)
+    last: float  # median last time online, same clock and rounding
+    spread: float | None  # half the interquartile range of the last times, in hours
+    days: int
+
+
+def typical_day(windows: Sequence[DayWindow], min_days: int = 4) -> TypicalDay | None:
+    """When they usually come online and log off, from the ends the tracker actually saw:
+    a day cut short by downtime says nothing about bedtime."""
+    firsts = [w.first for w in windows if not w.first_open]
+    lasts = [w.last for w in windows if not w.last_open]
+    if len(firsts) < min_days or len(lasts) < min_days:
+        return None
+    spread = None
+    if len(lasts) >= 6:
+        q = statistics.quantiles(lasts, n=4)
+        spread = (q[2] - q[0]) / 2
+    # windows count hours from the 05:00 day start; typical times are given to the quarter hour
+    return TypicalDay(
+        round_quarter(statistics.median(firsts) + 5),
+        round_quarter(statistics.median(lasts) + 5),
+        spread,
+        min(len(firsts), len(lasts)),
+    )
+
+
+def round_quarter(hour: float) -> float:
+    return round(hour * 4) / 4
 
 
 def split_by_day(intervals: Iterable[tuple[float, float]], shift_seconds: float) -> dict[int, list[tuple[float, float]]]:

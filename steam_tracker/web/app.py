@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import fmt
+from ..analysis.hidden import HiddenPlay
 from ..analysis.timezone import TimezoneEstimate
 from ..config import TrackerConfig
 from ..database import Database
@@ -254,8 +255,9 @@ class WebApp:
         self.cache_put(key, estimate or False)
         return estimate
 
-    def hidden_today(self, steamid: str) -> tuple[float, dict[str, Any] | None]:
-        """Seconds played today while appearing offline, and the latest such play (cached)."""
+    def hidden_today(self, steamid: str) -> tuple[float, dict[str, Any] | None, list[HiddenPlay]]:
+        """Seconds played today while appearing offline, the latest such play, and the plays
+        since yesterday (cached)."""
         key = ("hidden", steamid)
         cached = self.cache_get(key, ttl=300)
         if cached is not None:
@@ -266,7 +268,7 @@ class WebApp:
         hidden = detect_hidden(self.db, steamid, rows, start - 86400)
         today = sum(max(0.0, min(h.end, now) - max(h.start, start)) for h in hidden)
         last = max(hidden, key=lambda h: h.end) if hidden else None
-        value = (today, {"game": last.game, "start": last.start, "end": last.end, "strong": last.strong} if last else None)
+        value = (today, {"game": last.game, "start": last.start, "end": last.end, "strong": last.strong} if last else None, hidden)
         self.cache_put(key, value)
         return value
 

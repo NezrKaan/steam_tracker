@@ -107,6 +107,9 @@ class TrackerConfig(BaseModel):
     alert_rules: list[AlertRule] = Field(default_factory=list)
     track_profile_changes: bool = True
     language: Literal["auto", "en", "tr"] = "auto"
+    # Reports lead with daily activity. Game details (top games, game sessions, library,
+    # achievements, Steam-reported playtime, level) are shown only when this is on.
+    show_games: bool = False
     web_host: str = "127.0.0.1"
     web_port: int = Field(default=8765, ge=1, le=65535)
     open_browser: bool = True

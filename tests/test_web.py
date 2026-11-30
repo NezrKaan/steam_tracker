@@ -286,6 +286,10 @@ def test_compare(env):
     row = next(r for r in data["rows"] if r["steamid"] == KESTREL)
     assert row["online_per_day"] > 0 and len(row["hourly"]) == 24 and row["tz"]["label"] == "UTC+3"
     assert row["hidden_total"] > 0
+    # daily activity: active days and usual hours, on their estimated clock
+    assert 0 < row["active_days"] <= row["observed_full_days"] <= 7
+    assert row["usual"]["theirs"] is True and row["usual"]["offset"] == 3
+    assert row["usual"]["first"] * 4 == int(row["usual"]["first"] * 4)  # to the quarter hour
     pair = data["pairs"][0]
     assert {pair["a"], pair["b"]} == {KESTREL, "76561198100000005"} and pair["basis"] == "confirmed"
 
@@ -337,6 +341,22 @@ def test_settings_never_return_secrets_and_keep_them_when_masked(env):
     stored = json.loads((path / "config.json").read_text())
     assert stored["notifiers"][0]["webhook_url"] == secret and stored["notifiers"][0]["username"] == "Renamed"
     assert app.config.poll_interval == 45
+
+
+def test_game_details_are_a_display_setting(env):
+    client, app, _steam, path = env
+    status, meta, _ = client.get("/api/meta")
+    assert status == 200 and meta["show_games"] is False  # reports lead with daily activity
+    # the report still carries everything; the page decides what to show
+    _, report, _ = client.get(f"/api/profile/{KESTREL}?lang=en")
+    assert report["charts"].get("games") and any(i["category"] == "games" for i in report["insights"])
+    assert report["kpis"]["usual"]["first"] < report["kpis"]["usual"]["last"]
+    status, saved, _ = client.put("/api/settings", body={"show_games": True})
+    assert status == 200 and saved["show_games"] is True
+    assert client.get("/api/meta")[1]["show_games"] is True
+    assert json.loads((path / "config.json").read_text())["show_games"] is True
+    client.put("/api/settings", body={"show_games": False})
+    assert app.config.show_games is False
 
 
 def test_settings_validation(env):
