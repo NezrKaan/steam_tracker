@@ -1,22 +1,32 @@
 # Steam Tracker v3
 
-Presence monitoring and activity analysis for **public** Steam profiles, as a **web app** (the main way to use it)
-with a full **command line** alongside. It records when a profile is online, what it plays and on which client,
-collects everything else the official Steam Web API exposes (bans, level, friends, library, achievement
-timestamps) and turns it into charts, plain-language conclusions and a **timezone estimate with an honest
-confidence level**.
+An OSINT tool that works out a person's **daily routine** from their **public** Steam presence: when they
+usually come online and log off, how their week is shaped, which timezone they most likely live in (with an
+honest confidence level), when they are active while appearing offline, and who they spend time with.
+It is a **web app** (the main way to use it) with a full **command line** alongside.
+
+Everything comes from the official Steam Web API and only from what the profile owner made public. The
+tracker checks presence every 30 seconds and turns it into charts and plain-language conclusions such as
+"usually comes online around 09:30 and logs off around 01:00 (their time)" or "rarely online on weekday
+daytimes, consistent with work or school hours". Game details (top games, game sessions, library,
+achievements) are still collected but hidden by default; switch them on when you need them.
 
 ![Tour: overview, a profile's day-by-day timeline with play while appearing offline and tracker downtime, the timezone estimate and who plays together](docs/tour.gif)
 
 ## What you get
 
-- **Overview** - live status of everyone you track, how long they have been in that state, online time today,
-  and a 24-hour *day ribbon* showing their typical day in their own estimated local time, with the current hour marked.
-- **Profile analysis** - time online per day (in game vs. online), daily rhythm (first and last time online),
-  online share by hour, a weekday x hour heatmap, timezone estimate, games, session lengths, clients and status.
-  **Every chart carries the conclusions drawn from it**, and the strongest ones are summarised at the top
-  ("night owl: 27% of online time falls between 00:00 and 05:00", "rarely online on weekday daytimes, consistent
-  with work or school hours", ...).
+- **Overview** - live status of everyone you track, how long they have been in that state, online time today
+  and when they first came online today, and a 24-hour *day ribbon* showing their typical day in their own
+  estimated local time, with the current hour marked.
+- **Daily activity** for each profile - a day-by-day timeline of the last two weeks, time online per day, the
+  daily rhythm (first and last time online each day), online share by hour, a weekday x hour heatmap, the
+  timezone estimate and which devices they use. The top of the page sums it up: online per day, active days,
+  when they are usually online, time active while appearing offline. **Every chart carries the conclusions
+  drawn from it** ("night owl: 27% of online time falls between 00:00 and 05:00", "online more at weekends",
+  ...).
+- **Game details, off by default** - top games, game session lengths, library, achievements, Steam level and
+  the playtime Steam reports. Turn them on under *Settings → Display → Game details* (`show_games`), or add
+  `--game-details` to `report` and `stats`. Nothing is deleted while they are hidden.
 - **Look up** any public profile without tracking it: library, achievement and last-played timestamps already
   give a timezone estimate.
 - **Play while appearing offline** - when library playtime grows (or an achievement unlocks) while the profile
@@ -27,7 +37,8 @@ confidence level**.
   of every analysis instead of being counted as offline time.
 - **Who plays together** - tracked profiles seen in the same lobby or on the same game server, or friends
   playing the same game at the same time.
-- **Compare** tracked profiles side by side, including the best time to find most of them online.
+- **Compare** tracked profiles side by side (online per day, active days, usual hours, timezone), including
+  the best time to find most of them online.
 - **History** of every recorded event, filterable by profile, type and period.
 - **Settings for everything** - Steam Web API key (verified with Steam before it is saved), profiles, polling,
   what to collect, notifications (Discord, Telegram, webhooks, with a test button), alert rules, language,
@@ -80,8 +91,8 @@ steam-tracker report someone                         # full analysis of one prof
 | `remove <profile>...` | Stop tracking (`--purge` also deletes stored history). |
 | `list` | Tracked profiles with their last known state. |
 | `run` | Live terminal dashboard. `--headless` prints events as log lines (servers/services), `--inline` avoids full-screen mode. |
-| `report <profile>` | Everything about one profile: profile, activity, rhythm, timezone, games, events, name history. Works for **any** public profile; tracked ones also use their history. `--games N` (achievement scan depth), `--offline`, `--json`. Alias: `lookup`. |
-| `stats` | Side-by-side comparison of all tracked profiles. |
+| `report <profile>` | Everything about one profile: profile, daily activity, rhythm, timezone, appearing offline and tracking gaps, who they play with, events, name history. Works for **any** public profile; tracked ones also use their history. `--game-details` adds games, sessions and library; `--games N` (achievement scan depth), `--offline`, `--json`. Alias: `lookup`. |
+| `stats` | Side-by-side comparison of all tracked profiles: online per day, active days, usual hours, play while appearing offline, timezone. `--game-details` adds in-game time, sessions and top game. |
 | `history [profile]` | Merged event timeline (`--kind`, `--since 24h`, `-n`). |
 | `export <dir>` | All tables as CSV, or one JSON file (`--format json`, `--target`). |
 | `doctor` | Checks config, API key, database, tz database and terminal. |
@@ -100,12 +111,12 @@ Steam Tracker builds a 24-hour activity profile in UTC from up to four independe
 | Last played | `rtime_last_played` of every game in the library | Available instantly, even for profiles you have never tracked. |
 | Friendships | When each friendship was made (`friend_since`) | Weighted lowest: either side may have accepted the request. |
 
-For every UTC offset the profile is correlated with a typical local-time curve of PC players, the result
+For every UTC offset the profile is correlated with a typical local-time curve of PC users, the result
 is bootstrapped (days / events are resampled) to measure stability, and the sources are combined according
 to how much data each has.
 
 **Limits - read the confidence, not just the number.** Timing alone cannot tell a night owl from someone
-a few zones further west: a player who sleeps 05:00-13:00 looks like a normal sleeper 2-3 hours west.
+a few zones further west: someone who sleeps 05:00-13:00 looks like a normal sleeper 2-3 hours west.
 Therefore:
 
 - *High* confidence requires a clear daily rhythm **and** an independent cross-check: the profile location
@@ -173,6 +184,7 @@ Everything below can be changed on the **Settings** page; `config.json` is where
 | `collect` | all `true` | Toggle `bans`, `level`, `friends`, `library`, `achievements`, `friend_countries`; `achievement_games` = scan depth. |
 | `display_timezone` | `"local"` | `"local"`, `"UTC"` or an IANA name such as `"Europe/Istanbul"`. |
 | `language` | `"auto"` | Web app language: `"auto"` (browser), `"en"` or `"tr"`. |
+| `show_games` | `false` | Show game details (top games, game sessions, library, achievements, Steam level, Steam-reported playtime) in reports. They are collected either way. |
 | `notifiers` | `[]` | Discord / Telegram / webhook channels (see `config-example`). |
 | `notify_events` | status, game, profile, bans, level, friends, together, hidden, alert | Which events are sent. Status notifications only fire for online/offline, not Away/Snooze churn. |
 | `alert_rules` | `[]` | e.g. `{"name": "Late game", "match": {"event_kind": "game", "game": "counter", "between_hours": [1, 6]}}` |
@@ -230,18 +242,21 @@ first 3.2 run (they need data older versions did not record).
 ```bash
 pip install -e ".[dev]"
 pytest
-python -m tests.web_demo      # the web app with fictional demo players, no API key or network needed
+python -m tests.web_demo      # the web app with fictional demo profiles, no API key or network needed
 ```
 
-The test suite runs fully offline (fake Steam API, synthetic players with known time zones), including
+The test suite runs fully offline (fake Steam API, synthetic profiles with known time zones), including
 end-to-end tests of the web API (security checks, settings, profiles, exports).
 
-## Disclaimer
+## Responsible use
 
-Only consumes public data from the official Steam Web API and cannot bypass privacy settings. You are
-responsible for complying with the Steam Web API Terms of Use and applicable privacy laws (GDPR, KVKK, ...).
-Intended for personal use, security research and authorised investigations.
+A record of when someone is online says a lot about their life: when they sleep, work and are at home.
+Use Steam Tracker on your own accounts, with the consent of the people you track, or in investigations you
+are authorised to carry out. Do not use it to stalk, harass or monitor anyone. The tool only consumes public
+data from the official Steam Web API and cannot bypass privacy settings; a private profile stays private.
+You are responsible for complying with the Steam Web API Terms of Use and applicable privacy laws
+(GDPR, KVKK, ...).
 
 ## License
 
-MIT. Author: NezrKaan - <https://nezrkaan.com>
+MIT, see [LICENSE](LICENSE). Author: NezrKaan - <https://nezrkaan.com>

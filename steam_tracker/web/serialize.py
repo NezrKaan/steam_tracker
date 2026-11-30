@@ -12,16 +12,19 @@ from ..analysis.activity import (
     daily_series,
     daily_windows,
     day_label,
+    first_online,
+    online_seconds,
     playtime_daily,
     session_histogram,
     split_by_day,
+    typical_day,
     weekday_of,
 )
-from ..analysis.hidden import HIDDEN_CLIENT
+from ..analysis.hidden import HIDDEN_CLIENT, HiddenPlay, apply_hidden
 from ..analysis.timezone import TEMPLATE, TimezoneEstimate
 from ..collectors import bans_clean
 from ..database import Database, PresenceRow
-from ..engine import TargetView, TrackerEvent
+from ..engine import FIRST_LOOKBACK, TargetView, TrackerEvent
 from ..evidence import Gap
 from ..insights import build_insights
 from ..models import CLIENT_LABELS, VISIBILITY_LABELS, PersonaState, Player
@@ -106,6 +109,8 @@ def view_to_json(v: TargetView, avatar: str | None = None) -> dict[str, Any]:
         "hidden_today": round(v.hidden_today),
         "hidden_last": v.hidden_last,
         "together": v.together,
+        "first_today": v.first_today,
+        "first_today_exact": v.first_today_exact,
     }
 
 
@@ -126,7 +131,7 @@ def event_to_json(seq: int, e: TrackerEvent | TimelineItem, name: str | None = N
 def _event_data(e: TrackerEvent | TimelineItem) -> dict[str, Any] | None:
     """The few event fields the GUI needs to translate and link an event."""
     data = getattr(e, "data", None) or {}
-    keep = {k: data[k] for k in ("reason", "start", "end", "with", "with_name", "game", "basis") if k in data}
+    keep = {k: data[k] for k in ("reason", "start", "end", "with", "with_name", "game", "basis", "minutes") if k in data}
     return keep or None
 
 
@@ -135,12 +140,11 @@ def db_views(
     steamids: list[str],
     now: float | None = None,
     tz_for: Callable[..., TimezoneEstimate | None] | None = None,
-    hidden_for: Callable[[str], tuple[float, dict[str, Any] | None]] | None = None,
+    hidden_for: Callable[[str], tuple[float, dict[str, Any] | None, list[HiddenPlay]]] | None = None,
 ) -> list[dict[str, Any]]:
     """Last known state from the database (used while the tracker is not running)."""
     now = time.time() if now is None else now
     start = fmt.day_start(now)
-    from ..analysis.activity import online_seconds
 
     out = []
     for sid in steamids:
@@ -153,7 +157,9 @@ def db_views(
         level = db.get_snapshot(sid, "level")
         bans = db.get_snapshot(sid, "bans")
         tz = tz_for(sid, p.country, p.region) if tz_for else None
-        hidden_today, hidden_last = hidden_for(sid) if hidden_for else (0.0, None)
+        hidden_today, hidden_last, hidden = hidden_for(sid) if hidden_for else (0.0, None, [])
+        rows = db.presence(sid, since=start - FIRST_LOOKBACK)
+        first = first_online(apply_hidden(rows, hidden) if hidden else rows, start, now)
         out.append(
             {
                 "steamid": sid,
@@ -169,7 +175,9 @@ def db_views(
                 "client_label": CLIENT_LABELS.get(p.client or "", None),
                 "since": None,
                 "since_exact": False,
-                "today_online": round(online_seconds(db.presence(sid, since=start), start, now) + hidden_today),
+                "today_online": round(online_seconds(rows, start, now) + hidden_today),
+                "first_today": first[0] if first else None,
+                "first_today_exact": bool(first and first[1]),
                 "hidden_today": round(hidden_today),
                 "hidden_last": hidden_last,
                 "together": [],
@@ -211,6 +219,7 @@ def report_to_json(r: ReportData, lang: str = "en") -> dict[str, Any]:
             "client": p.client,
             "visibility": VISIBILITY_LABELS.get(p.visibility, str(p.visibility)),
             "country_name": geo.country_name(p.country, lang),
+            "region_name": geo.region_name(p.country, p.region),
             "realname": p.realname,
             "created": p.created,
             "last_logoff": p.last_logoff,
@@ -248,7 +257,12 @@ def report_to_json(r: ReportData, lang: str = "en") -> dict[str, Any]:
 
     a = r.activity
     s = r.sessions
+    usual = typical_day(daily_windows(r.presence, offset)) if r.presence else None
     data["kpis"] = {
+        # when they usually come online and log off, hours on the chart clock (may pass 24)
+        "usual": None
+        if usual is None
+        else {"first": _r(usual.first), "last": _r(usual.last), "spread": _r(usual.spread), "days": usual.days},
         "observed_days": _r(a.days, 1) if a else 0,
         "coverage": _r(a.coverage, 3) if a else None,
         "online_per_day": round(a.per_day(a.online)) if a else None,

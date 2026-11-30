@@ -45,6 +45,11 @@
     return text;
   }
   const withLang = (path) => path + (path.includes("?") ? "&" : "?") + "lang=" + I18N.lang;
+  /* Reports lead with daily activity; game details (top games, game sessions, library, achievements,
+     Steam level, Steam-reported playtime) only show when they are switched on in Settings. */
+  const showGames = () => !!(app.meta && app.meta.show_games);
+  const GAME_KINDS = new Set(["level", "library", "playtime", "achievements"]);
+  const visibleKind = (kind) => showGames() || !GAME_KINDS.has(kind);
 
   // ================================================================ small UI helpers
   function toast(text, kind) {
@@ -315,7 +320,7 @@
     [/^#\/lookup(?:\?q=(.*))?$/, "lookup"],
     [/^#\/compare$/, "compare"],
     [/^#\/history$/, "history"],
-    [/^#\/settings$/, "settings"],
+    [/^#\/settings(?:#([a-z-]+))?$/, "settings"],
   ];
   function route() {
     const hash = location.hash || "#/";
@@ -488,12 +493,13 @@
     }
     let feedTop = -1;
     function renderFeed() {
-      const top = app.feed.length ? app.feed[0].seq : 0;
+      const items = app.feed.filter((e) => visibleKind(e.kind));
+      const top = items.length ? items[0].seq : 0;
       if (top === feedTop && feed.childNodes.length) { tickLive(feed, Date.now() / 1000); return; }
       feedTop = top;
-      if (!app.feed.length) { feed.replaceChildren(h("p", { class: "muted", style: "margin:0" }, t("overview.feed_empty"))); return; }
-      feed.replaceChildren(...app.feed.slice(0, 15).map((e) => feedItem(e)));
-      if (app.feed.length > 15) feed.appendChild(h("p", { class: "feed-more" }, h("a", { href: "#/history" }, t("overview.feed_all"))));
+      if (!items.length) { feed.replaceChildren(h("p", { class: "muted", style: "margin:0" }, t("overview.feed_empty"))); return; }
+      feed.replaceChildren(...items.slice(0, 15).map((e) => feedItem(e)));
+      if (items.length > 15) feed.appendChild(h("p", { class: "feed-more" }, h("a", { href: "#/history" }, t("overview.feed_all"))));
     }
     const snap = app.snapshot;
     if (snap) { renderTiles(snap); renderFeed(); }
@@ -520,7 +526,12 @@
     } else if (!online && p.last_online) {
       facts.appendChild(tb("tile.last_online", { ago: F.ago(p.last_online, now) }, { ago: { "data-ago": p.last_online } }));
     }
-    if (p.today_online >= 60) facts.appendChild(tb("tile.today", { d: F.duration(p.today_online) }));
+    if (p.today_online >= 60) {
+      const d = F.duration(p.today_online);
+      // when they first came online today; "already on" when tracking resumed while they were online
+      if (p.first_today) facts.appendChild(tb(p.first_today_exact ? "tile.today_first" : "tile.today_already", { d, t: F.time(p.first_today) }));
+      else facts.appendChild(tb("tile.today", { d }));
+    }
     if (p.client && p.client !== "desktop" && online && I18N.has(`client.${p.client}`)) facts.appendChild(h("span", {}, t(`client.${p.client}`)));
     if (facts.childNodes.length) link.appendChild(facts);
     const notes = [];
@@ -632,6 +643,8 @@
     const tz = d.timezone;
     const theirs = d.clock && d.clock.theirs;
     const clockLabel = theirs ? t("clock.theirs", { tz: F.offset(d.clock.offset) }) : t("clock.yours", { tz: F.offset(d.clock.offset) });
+    const games = showGames();
+    const insightList = (d.insights || []).filter((i) => games || i.category !== "games");
 
     // header
     const actions = h("div", { class: "actions" });
@@ -658,20 +671,24 @@
           h("span", {}, d.tracked ? t("profile.tracked") : t("profile.not_tracked")))),
       actions));
 
-    // their clock + kpis
+    // their clock + kpis: daily activity first, game figures only with game details on
     const k = d.kpis || {};
-    const kpis = [];
-    if (k.online_per_day !== null && k.online_per_day !== undefined && k.observed_days > 0) {
-      kpis.push(kpi(t("kpi.online_per_day"), F.duration(k.online_per_day), t("kpi.over_days", { n: F.num(k.observed_days, 1) })));
-      kpis.push(kpi(t("kpi.in_game_per_day"), F.duration(k.in_game_per_day), k.online_per_day ? t("kpi.share", { p: F.pct(k.in_game_per_day / k.online_per_day) }) : ""));
-    }
-    if (k.median_session) kpis.push(kpi(t("kpi.median_session"), F.duration(k.median_session), t("kpi.sessions", { n: k.sessions })));
-    if (k.observed_full_days) kpis.push(kpi(t("kpi.active_days"), `${k.active_days}/${k.observed_full_days}`, t("kpi.active_hint")));
     const prof = d.profile || {};
-    if (prof.library && prof.library.count) kpis.push(kpi(t("kpi.library"), F.num(prof.library.count, 0), t("kpi.library_hours", { h: F.num(prof.library.hours, 0) })));
-    if (prof.level) kpis.push(kpi(t("kpi.level"), String(prof.level.level), t("kpi.badges", { n: prof.level.badges })));
+    const kpis = [];
+    const tracked = k.online_per_day !== null && k.online_per_day !== undefined && k.observed_days > 0;
+    if (tracked) kpis.push(kpi(t("kpi.online_per_day"), F.duration(k.online_per_day), t("kpi.over_days", { n: F.num(k.observed_days, 1) })));
+    if (k.observed_full_days) kpis.push(kpi(t("kpi.active_days"), `${k.active_days}/${k.observed_full_days}`, t("kpi.active_hint")));
+    if (k.usual) kpis.push(kpi(t("kpi.usual"), `${F.hhmm(k.usual.first)}–${F.hhmm(k.usual.last)}`, t("kpi.usual_sub", { clock: t(theirs ? "clock.theirs_short" : "clock.yours_short") })));
+    // a rough estimate has no clock face next to the numbers, so it gets a tile of its own
+    if (tz && tz.offset !== null && tz.offset !== undefined && !theirs) kpis.push(kpi(t("kpi.timezone"), tz.label || F.offset(tz.offset), t(`conf.${tz.confidence}`)));
     if (k.hidden_total >= 15 * 60) kpis.push(kpi(t("kpi.hidden"), F.duration(k.hidden_total), t("kpi.hidden_sub")));
     if (k.untracked_total >= 30 * 60) kpis.push(kpi(t("kpi.untracked"), F.duration(k.untracked_total), t("kpi.untracked_sub")));
+    if (games) {
+      if (tracked) kpis.push(kpi(t("kpi.in_game_per_day"), F.duration(k.in_game_per_day), k.online_per_day ? t("kpi.share", { p: F.pct(k.in_game_per_day / k.online_per_day) }) : ""));
+      if (k.median_session) kpis.push(kpi(t("kpi.median_session"), F.duration(k.median_session), t("kpi.sessions", { n: k.sessions })));
+      if (prof.library && prof.library.count) kpis.push(kpi(t("kpi.library"), F.num(prof.library.count, 0), t("kpi.library_hours", { h: F.num(prof.library.hours, 0) })));
+      if (prof.level) kpis.push(kpi(t("kpi.level"), String(prof.level.level), t("kpi.badges", { n: prof.level.badges })));
+    }
 
     if (tz && tz.offset !== null && theirs) {
       const now = Date.now() / 1000;
@@ -689,7 +706,7 @@
     }
 
     // insights + facts
-    const insights = h("ul", { class: "insights" }, (d.insights || []).map((i) => {
+    const insights = h("ul", { class: "insights" }, insightList.map((i) => {
       const text = h("p", {}, i.text);
       const li = h("li", { class: `insight ${i.tone}` }, h("span", { class: "ico" }, icon(i.category)), text);
       if (i.chart) {
@@ -706,8 +723,8 @@
       return li;
     }));
     out.push(h("div", { class: "split" },
-      h("section", { class: "panel" }, h("h3", {}, t("insight.title")), d.insights && d.insights.length ? insights : h("p", { class: "muted" }, t("insight.none"))),
-      h("section", { class: "panel" }, h("h3", {}, t("facts.title")), facts(d))));
+      h("section", { class: "panel" }, h("h3", {}, t("insight.title")), insightList.length ? insights : h("p", { class: "muted" }, t("insight.none"))),
+      h("section", { class: "panel" }, h("h3", {}, t("facts.title")), facts(d, games))));
 
     // charts
     const c = d.charts || {};
@@ -811,19 +828,24 @@
         table: () => ({ headers: [t("tbl.hour"), t("legend.events")], align: ["l", "r"], rows: c.points_hourly.map((v, i) => [F.hhmm(i), String(v)]) }),
       }));
     }
+    // ---- game details: built only when switched on, shown in their own section at the end
+    const gameFigs = [];
+    const gameData = !!((c.games && c.games.length) || (c.library_recent && c.library_recent.length) || (c.library_top && c.library_top.length) || c.sessions
+      || (c.playtime && c.playtime.some((x) => x.hours > 0)));
     const gameBlocks = [];
-    if (c.games && c.games.length) gameBlocks.push([t("chart.games_tracked"), c.games, "var(--st-ingame)"]);
-    if (c.library_recent && c.library_recent.length) gameBlocks.push([t("chart.games_recent"), c.library_recent, "var(--series-1)"]);
-    if (c.library_top && c.library_top.length) gameBlocks.push([t("chart.games_all"), c.library_top, "var(--series-1)"]);
-    for (const [title, items, color] of gameBlocks) {
-      figs.push(figure({
-        id: title === t("chart.games_tracked") ? "fig-games" : title === t("chart.games_all") ? "fig-library" : null,
-        title, render: (el) => Charts.hbars(el, items.slice(0, 8).map((g) => ({ name: g.name, value: g.hours, label: F.hoursShort(g.hours) })), { color }),
+    if (games) {
+      if (c.games && c.games.length) gameBlocks.push(["fig-games", t("chart.games_tracked"), c.games, "var(--st-ingame)"]);
+      if (c.library_recent && c.library_recent.length) gameBlocks.push([null, t("chart.games_recent"), c.library_recent, "var(--series-1)"]);
+      if (c.library_top && c.library_top.length) gameBlocks.push(["fig-library", t("chart.games_all"), c.library_top, "var(--series-1)"]);
+    }
+    for (const [id, title, items, color] of gameBlocks) {
+      gameFigs.push(figure({
+        id, title, render: (el) => Charts.hbars(el, items.slice(0, 8).map((g) => ({ name: g.name, value: g.hours, label: F.hoursShort(g.hours) })), { color }),
         table: () => ({ headers: [t("tbl.game"), t("tbl.hours")], align: ["l", "r"], rows: items.map((g) => [g.name, F.hoursShort(g.hours)]) }),
       }));
     }
-    if (c.sessions) {
-      figs.push(figure({
+    if (games && c.sessions) {
+      gameFigs.push(figure({
         id: "fig-sessions", title: t("chart.sessions"), sub: t("chart.sessions_sub"),
         render: (el) => Charts.columns(el, {
           categories: c.sessions.map((x) => x.label), series: [{ label: t("legend.sessions"), color: "var(--st-ingame)", values: c.sessions.map((x) => x.count) }],
@@ -854,8 +876,8 @@
         table: () => ({ headers: [t("tbl.part"), t("tbl.hours")], align: ["l", "r"], rows: parts.concat(stateParts).map((x) => [x.name, F.hoursShort(x.value)]) }),
       }));
     }
-    if (c.playtime && c.playtime.some((x) => x.hours > 0)) {
-      figs.push(figure({
+    if (games && c.playtime && c.playtime.some((x) => x.hours > 0)) {
+      gameFigs.push(figure({
         id: "fig-playtime", wide: true, title: t("chart.playtime"), sub: t("chart.playtime_sub"),
         render: (el) => Charts.columns(el, {
           categories: c.playtime.map((x) => x.date), series: [{ label: t("legend.played"), color: "var(--series-1)", values: c.playtime.map((x) => x.hours) }],
@@ -884,8 +906,8 @@
     }
     // Each chart carries the conclusions drawn from it, right under the plot.
     const byChart = {};
-    (d.insights || []).forEach((i) => { if (i.chart) (byChart[i.chart] = byChart[i.chart] || []).push(i); });
-    for (const el of figs) {
+    insightList.forEach((i) => { if (i.chart) (byChart[i.chart] = byChart[i.chart] || []).push(i); });
+    for (const el of figs.concat(gameFigs)) {
       const key = el.id ? el.id.replace(/^fig-/, "") : null;
       const found = key && key !== "timezone" ? byChart[key] : null;
       if (found && found.length) {
@@ -896,13 +918,20 @@
       out.push(section(t("chart.section")));
       out.push(h("div", { class: "grid-2" }, figs));
     }
-    if (!figs.length && !(d.insights || []).length) out.push(h("div", { class: "panel empty" }, t("profile.no_data")));
+    if (gameFigs.length) {
+      out.push(section(t("chart.games_section")), h("p", { class: "section-sub" }, t("chart.games_section_sub")));
+      out.push(h("div", { class: "grid-2" }, gameFigs));
+    } else if (!games && gameData) {
+      out.push(h("p", { class: "games-off" }, t("games.off"), " ", h("a", { href: "#/settings#display" }, t("games.off_link"))));
+    }
+    if (!figs.length && !gameFigs.length && !insightList.length) out.push(h("div", { class: "panel empty" }, t("profile.no_data")));
 
     // events & names
     const lower = [];
-    if (d.timeline && d.timeline.length) {
+    const timeline = (d.timeline || []).filter((e) => games || !GAME_KINDS.has(e.kind));
+    if (timeline.length) {
       lower.push(h("section", { class: "panel" }, h("h3", {}, t("profile.events")), h("div", { class: "feed" },
-        d.timeline.map((e) => feedItem({ ...e, name: "", steamid: null })))));
+        timeline.map((e) => feedItem({ ...e, name: "", steamid: null })))));
     }
     if (d.name_history && d.name_history.length) {
       lower.push(h("section", { class: "panel" }, h("h3", {}, t("profile.names")), h("div", { class: "feed" },
@@ -963,20 +992,25 @@
 
   function kpiGrid(items, opts = {}) {
     const n = items.length;
-    const cols = n <= 4 ? n : Math.ceil(n / 2);
+    // beside the clock face there is room for four across, otherwise six; rows are kept even
+    const max = opts.margin === 0 ? 4 : 6;
+    const cols = n <= max ? n : Math.ceil(n / Math.ceil(n / max));
+    const rem = n % cols;
+    if (rem) { items[n - 1].classList.add("fill"); items[n - 1].style.setProperty("--span", String(cols - rem + 1)); }
     return h("div", { class: "kpis", style: `--cols:${cols}${opts.margin === 0 ? ";margin:0" : ""}` }, items);
   }
   function kpi(label, value, sub) {
     return h("div", { class: "kpi" }, h("div", { class: "label" }, label), h("div", { class: "value" }, value), sub ? h("div", { class: "sub" }, sub) : null);
   }
 
-  function facts(d) {
+  function facts(d, games) {
     const p = d.player || {};
     const prof = d.profile || {};
     const dl = h("dl", { class: "facts" });
     const add = (k, v) => { if (v === null || v === undefined || v === "") return; dl.append(h("dt", {}, k), h("dd", {}, v)); };
     add(t("facts.visibility"), p.visibility ? t(`visibility.${p.visibility}`) : null);
-    add(t("facts.country"), p.country_name ? `${p.country_name} (${p.country})` : null);
+    // what the profile says, not a verified location
+    add(t("facts.location"), p.country_name ? `${p.country_name} (${p.country})${p.region_name ? `, ${p.region_name}` : ""}` : null);
     add(t("facts.realname"), p.realname);
     if (p.created) add(t("facts.account"), `${F.age(p.created)} · ${F.dateShort(p.created)}`);
     if (prof.bans) {
@@ -993,7 +1027,8 @@
       }
     }
     if (prof.friends) add(t("facts.friends"), prof.friends.private ? t("facts.private") : `${F.num(prof.friends.count, 0)}${prof.friends.added || prof.friends.removed ? ` (+${prof.friends.added} / −${prof.friends.removed})` : ""}`);
-    if (prof.library_private) add(t("facts.library"), t("facts.private"));
+    if (!games) { /* library, platforms, last played and achievements are game details */ }
+    else if (prof.library_private) add(t("facts.library"), t("facts.private"));
     else if (prof.library) {
       add(t("facts.library"), t("facts.library_val", { n: F.num(prof.library.count, 0), h: F.num(prof.library.hours, 0), played: F.num(prof.library.played, 0) }));
       const plats = Object.entries(prof.library.platforms || {});
@@ -1001,7 +1036,7 @@
       if (total) add(t("facts.platforms"), plats.slice(0, 3).map(([k, v]) => `${k} ${F.pct(v / total, 0)}`).join(", "));
       if (prof.library.last_played) add(t("facts.last_played"), `${prof.library.last_played.name} (${F.ago(prof.library.last_played.at)})`);
     }
-    if (prof.achievements && prof.achievements.games) add(t("facts.achievements"), t("facts.achievements_val", { n: F.num(prof.achievements.unlocked, 0), g: prof.achievements.games, p: prof.achievements.perfect }));
+    if (games && prof.achievements && prof.achievements.games) add(t("facts.achievements"), t("facts.achievements_val", { n: F.num(prof.achievements.unlocked, 0), g: prof.achievements.games, p: prof.achievements.perfect }));
     const fc = d.charts && d.charts.friend_countries;
     if (fc && fc.items.length && fc.items[0].code) {
       const top = fc.items[0];
@@ -1156,35 +1191,59 @@
     function draw() {
       const rows = (data.rows || []).slice();
       if (!rows.length) { body.replaceChildren(h("div", { class: "panel empty" }, t("overview.empty"))); return; }
+      const games = showGames();
+      // daily activity first; game columns are added at the end when game details are on
+      const cols = [
+        ["name", t("tbl.player")], ["observed_days", t("tbl.observed")], ["online_per_day", t("kpi.online_per_day")],
+        ["active_days", t("kpi.active_days")], ["usual", t("kpi.usual")], ["hidden_total", t("compare.hidden")],
+        ["tz", t("tbl.timezone")], ["last_online", t("tbl.last_online")],
+        ...(games ? [["in_game_per_day", t("kpi.in_game_per_day")], ["sessions", t("legend.sessions")], ["median_session", t("kpi.median_session")], ["top_game", t("tbl.top_game")]] : []),
+      ];
+      if (!cols.some(([key]) => key === sortKey)) { sortKey = "online_per_day"; sortDir = -1; }
+      const sortValue = (r) => {
+        if (sortKey === "active_days") return r.observed_full_days ? r.active_days / r.observed_full_days : null;
+        if (sortKey === "usual") return r.usual ? r.usual.first : null;
+        if (sortKey === "tz") return r.tz ? r.tz.offset : null;
+        if (sortKey === "name" || sortKey === "top_game") return r[sortKey] ? r[sortKey].toLocaleLowerCase(I18N.lang) : null;
+        return r[sortKey];
+      };
       rows.sort((a, b) => {
-        const va = a[sortKey], vb = b[sortKey];
+        const va = sortValue(a), vb = sortValue(b);
         if (va === vb) return 0;
         if (va === null || va === undefined) return 1;
         if (vb === null || vb === undefined) return -1;
         return (va > vb ? 1 : -1) * sortDir;
       });
-      const cols = [
-        ["name", t("tbl.player")], ["observed_days", t("tbl.observed")], ["online_per_day", t("kpi.online_per_day")], ["in_game_per_day", t("kpi.in_game_per_day")],
-        ["hidden_total", t("compare.hidden")],
-        ["sessions", t("legend.sessions")], ["median_session", t("kpi.median_session")], ["top_game", t("tbl.top_game")], ["tz", t("tbl.timezone")], ["last_online", t("tbl.last_online")],
-      ];
+      const textCols = ["name", "top_game", "tz", "last_online"];
       const thead = h("tr", {}, cols.map(([key, label]) => {
         const b = h("button", { class: "sort", type: "button" }, label + (sortKey === key ? (sortDir < 0 ? " ↓" : " ↑") : ""));
-        b.addEventListener("click", () => { if (sortKey === key) sortDir *= -1; else { sortKey = key; sortDir = key === "name" ? 1 : -1; } draw(); });
-        return h("th", { class: ["name", "top_game", "tz", "last_online"].includes(key) ? "" : "r", "aria-sort": sortKey === key ? (sortDir < 0 ? "descending" : "ascending") : null }, b);
+        b.addEventListener("click", () => { if (sortKey === key) sortDir *= -1; else { sortKey = key; sortDir = key === "name" || key === "top_game" || key === "usual" ? 1 : -1; } draw(); });
+        return h("th", { class: textCols.includes(key) ? "" : "r", "aria-sort": sortKey === key ? (sortDir < 0 ? "descending" : "ascending") : null }, b);
       }));
-      const tbody = h("tbody", {}, rows.map((r) => h("tr", {},
-        h("td", {}, h("a", { href: `#/profile/${r.steamid}`, class: "row", style: "gap:8px;color:inherit;flex-wrap:nowrap" }, avatar(r.avatar, r.name, "sm"), r.name)),
-        h("td", { class: "r" }, F.num(r.observed_days, 1)),
-        h("td", { class: "r" }, r.observed_days ? F.duration(r.online_per_day) : "–"),
-        h("td", { class: "r" }, r.observed_days ? F.duration(r.in_game_per_day) : "–"),
-        h("td", { class: "r" }, r.hidden_total ? F.duration(r.hidden_total) : "–"),
-        h("td", { class: "r" }, String(r.sessions || 0)),
-        h("td", { class: "r" }, r.median_session ? F.duration(r.median_session) : "–"),
-        h("td", {}, r.top_game || "–"),
-        h("td", {}, r.tz ? h("span", { title: t(`conf.${r.tz.confidence}.hint`) }, r.tz.label, " ", h("span", { class: "muted" }, t(`conf.${r.tz.confidence}`))) : "–"),
-        h("td", {}, r.last_online ? F.ago(r.last_online) : "–"))));
-      const table = h("div", { class: "panel table-wrap", style: "max-height:none" }, h("table", { class: "data" }, h("thead", {}, thead), tbody));
+      const tbody = h("tbody", {}, rows.map((r) => {
+        const u = r.usual;
+        const cells = [
+          h("td", {}, h("a", { href: `#/profile/${r.steamid}`, class: "row", style: "gap:8px;color:inherit;flex-wrap:nowrap" }, avatar(r.avatar, r.name, "sm"), r.name)),
+          h("td", { class: "r" }, F.num(r.observed_days, 1)),
+          h("td", { class: "r" }, r.observed_days ? F.duration(r.online_per_day) : "–"),
+          h("td", { class: "r" }, r.observed_full_days ? `${r.active_days}/${r.observed_full_days}` : "–"),
+          h("td", { class: "r nowrap", title: u ? t(u.theirs ? "clock.theirs" : "clock.yours", { tz: F.offset(u.offset) }) : null },
+            u ? [`${F.hhmm(u.first)}–${F.hhmm(u.last)} `, h("span", { class: "muted" }, F.offset(u.offset))] : "–"),
+          h("td", { class: "r" }, r.hidden_total ? F.duration(r.hidden_total) : "–"),
+          h("td", {}, r.tz ? h("span", { title: t(`conf.${r.tz.confidence}.hint`) }, r.tz.label, " ", h("span", { class: "muted" }, t(`conf.${r.tz.confidence}`))) : "–"),
+          h("td", {}, r.last_online ? F.ago(r.last_online) : "–"),
+        ];
+        if (games) {
+          cells.push(
+            h("td", { class: "r" }, r.observed_days ? F.duration(r.in_game_per_day) : "–"),
+            h("td", { class: "r" }, String(r.sessions || 0)),
+            h("td", { class: "r" }, r.median_session ? F.duration(r.median_session) : "–"),
+            h("td", {}, r.top_game || "–"));
+        }
+        return h("tr", {}, cells);
+      }));
+      const table = h("div", { class: "panel table-wrap", style: "max-height:none" }, h("table", { class: "data" }, h("thead", {}, thead), tbody),
+        h("p", { class: "figure-foot", style: "margin:10px 0 0" }, t("compare.foot")));
       const withData = rows.filter((r) => r.observed_days > 0);
       const bars = figure({
         title: t("compare.online_chart"), sub: t("compare.online_chart_sub", { n: days }),
@@ -1258,8 +1317,9 @@
   // ================================================================ history
   pages.history = function () {
     document.title = `${t("nav.history")} · Steam Tracker`;
-    const kinds = ["play", "stop", "status", "together", "hidden", "gap", "profile", "bans", "level", "friends", "library", "playtime", "achievements"];
-    const chosen = new Set(["play", "stop", "status", "together", "hidden", "gap", "profile", "bans", "level", "friends", "library", "achievements"]);
+    const kinds = ["play", "stop", "status", "together", "hidden", "gap", "profile", "bans", "level", "friends", "library", "playtime", "achievements"].filter(visibleKind);
+    // Steam-reported playtime is noisy, so it starts unselected even with game details on
+    const chosen = new Set(kinds.filter((k) => k !== "playtime"));
     let since = "7d";
     let steamid = "";
     const sel = h("select", { class: "input", "aria-label": t("history.profile") }, h("option", { value: "" }, t("history.all_profiles")));
@@ -1310,7 +1370,7 @@
   };
 
   // ================================================================ settings
-  pages.settings = function () {
+  pages.settings = function (focus) {
     document.title = `${t("nav.settings")} · Steam Tracker`;
     const box = h("div", {}, h("p", { class: "muted" }, t("common.loading")));
     main.append(h("div", { class: "page-head" }, h("div", {}, h("h1", { class: "page-title" }, t("settings.title")), h("p", { class: "page-sub" }, t("settings.sub")))), box);
@@ -1335,11 +1395,12 @@
           poll_interval: s.poll_interval, deep_refresh_minutes: s.deep_refresh_minutes, collect: s.collect, display_timezone: s.display_timezone,
           language: s.language, notifiers: s.notifiers, notify_events: s.notify_events, alert_rules: s.alert_rules,
           track_profile_changes: s.track_profile_changes, autostart: s.autostart, open_browser: s.open_browser, web_host: s.web_host, web_port: s.web_port,
-          log_level: s.log_level, database_path: s.database_setting,
+          log_level: s.log_level, database_path: s.database_setting, show_games: s.show_games,
         };
         const langBefore = I18N.lang;
         s = await api("/api/settings", { method: "PUT", body });
         clean();
+        if (app.meta) app.meta.show_games = !!s.show_games;
         I18N.setPreference(s.language);
         I18N.setTimeZone(s.display_timezone);
         if (I18N.lang !== langBefore) {
@@ -1444,7 +1505,7 @@
       parts.push(tr);
 
       // --- display
-      const disp = h("section", { class: "card" }, h("h2", {}, t("settings.display")));
+      const disp = h("section", { class: "card", id: "display" }, h("h2", {}, t("settings.display")));
       const langSel = h("select", { class: "input" }, [["auto", t("lang.auto")], ["en", "English"], ["tr", "Türkçe"]].map(([v, l]) => h("option", { value: v, selected: s.language === v }, l)));
       langSel.addEventListener("change", () => { s.language = langSel.value; markDirty(); });
       const themeSel = h("select", { class: "input" }, ["system", "light", "dark"].map((v) => h("option", { value: v, selected: themePref() === v }, t(`theme.${v}`))));
@@ -1453,7 +1514,8 @@
       if (!zones.includes(s.display_timezone)) zones.splice(2, 0, s.display_timezone);
       const tzSel = h("select", { class: "input" }, zones.map((z) => h("option", { value: z, selected: s.display_timezone === z }, z === "local" ? t("settings.tz_local") : z)));
       tzSel.addEventListener("change", () => { s.display_timezone = tzSel.value; markDirty(); });
-      disp.append(row(t("settings.language"), null, langSel), row(t("settings.theme"), t("settings.theme_desc"), themeSel), row(t("settings.display_tz"), t("settings.display_tz_desc"), tzSel));
+      disp.append(row(t("settings.language"), null, langSel), row(t("settings.theme"), t("settings.theme_desc"), themeSel), row(t("settings.display_tz"), t("settings.display_tz_desc"), tzSel),
+        row(t("settings.show_games"), t("settings.show_games_desc"), sw(s.show_games, (v) => (s.show_games = v))));
       parts.push(disp);
 
       // --- notifications
@@ -1512,6 +1574,9 @@
 
       parts.push(savebar);
       box.replaceChildren(...parts);
+      const target = focus && document.getElementById(focus);
+      focus = null; // only the first draw jumps there
+      if (target) target.scrollIntoView({ block: "start" });
     }
     function notifierRow(n, i) {
       const wrap = h("div", { class: "field-row" });

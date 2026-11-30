@@ -330,8 +330,8 @@ class DeepCollector:
                                 DeepEvent(
                                     steamid,
                                     "playtime",
-                                    f"+{_minutes(delta)} in {entry[0]}",
-                                    data={"appid": int(appid), "minutes": delta},
+                                    f"Steam playtime +{_minutes(delta)} in {entry[0]}",
+                                    data={"appid": int(appid), "minutes": delta, "game": entry[0]},
                                 ),
                                 now,
                             )

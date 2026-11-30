@@ -13,6 +13,7 @@ from rich.text import Text
 
 from .. import __version__, fmt
 from ..models import CLIENT_LABELS, PersonaState
+from ..timeline import GAME_KINDS
 from .theme import DASH, DOT, RING, state_label, state_style, tag_style, tag_text
 from .widgets import PlainTable
 
@@ -93,7 +94,7 @@ class Dashboard:
             expand=True,
             padding=(0, 1),
         )
-        table.add_column("  Player", ratio=3, no_wrap=True, overflow="ellipsis", min_width=12)
+        table.add_column("  Profile", ratio=3, no_wrap=True, overflow="ellipsis", min_width=12)
         table.add_column("Status", no_wrap=True, min_width=9)
         table.add_column("Activity", ratio=5, no_wrap=True, overflow="ellipsis", min_width=10)
         if show_for:
@@ -161,7 +162,7 @@ class Dashboard:
             if last and now - last["end"] < 12 * 3600 and not in_game:
                 # Play while appearing offline (found from the library playtime) goes first: it is
                 # newer and says more than "last online".
-                note = Text(f"hidden play: {last['game'] or 'a game'} {fmt.ago(last['end'], now)}", style="tag.hidden")
+                note = Text(f"played {last['game'] or 'a game'} while appearing offline {fmt.ago(last['end'], now)}", style="tag.hidden")
                 if activity.plain and activity.plain != DASH:
                     note.append(" · ", style="muted")
                     note.append_text(activity)
@@ -185,7 +186,10 @@ class Dashboard:
                 "for": for_cell, "today": today, "client": client, "local": local}
 
     def _events(self, rows: int, width: int, now: float) -> RenderableType:
-        events = self.tracker.recent_events(rows)
+        events = self.tracker.recent_events(rows * 3)
+        if not self.tracker.config.show_games:
+            events = [e for e in events if e.kind not in GAME_KINDS]  # game details are off
+        events = events[:rows]
         title = Text("RECENT ACTIVITY", style="title")
         if not events:
             return Group(title, Text("Waiting for changes…", style="muted"))

@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "steam-tracker"
-version = "3.2.0"
-description = "Web app and CLI for presence monitoring and activity analysis (incl. timezone estimation) of public Steam profiles."
+version = "3.3.0"
+description = "OSINT web app and CLI that works out daily routines, usual online hours and likely timezones from public Steam profiles."
 readme = "README.md"
 requires-python = ">=3.10"
 authors = [{ name = "NezrKaan" }]
 license = { text = "MIT" }
-keywords = ["steam", "presence", "tracker", "analytics", "dashboard", "cli"]
+keywords = ["osint", "steam", "presence", "tracker", "timezone", "analytics", "dashboard", "cli"]
 classifiers = [
     "Environment :: Console",
     "Environment :: Web Environment",

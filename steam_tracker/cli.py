@@ -39,7 +39,7 @@ from .models import Player
 from .notifiers import NotificationManager
 from .report import build_report, resolve_steamid
 from .steam_api import InvalidAPIKey, SteamAPIError, SteamClient, TargetNotFound
-from .timeline import TIMELINE_KINDS, build_timeline
+from .timeline import GAME_KINDS, TIMELINE_KINDS, build_timeline
 from .ui.banner import banner
 from .ui.dashboard import Dashboard, format_event_line
 from .ui.report import render_report
@@ -390,7 +390,7 @@ def add(targets: tuple[str, ...], config_path: Path) -> None:
     """
     config = load_config(config_path)
     client = make_client(config, required=False)
-    table = simple_table("", "Input", "Player", "SteamID64", "Result")
+    table = simple_table("", "Input", "Profile", "SteamID64", "Result")
     resolved: list[tuple[str, str | None, str]] = []
     for raw in targets:
         try:
@@ -476,7 +476,7 @@ def list_targets(config_path: Path) -> None:
     now = time.time()
     wide = console.size.width >= 100
     table = simple_table(expand=True)
-    table.add_column("  Player", no_wrap=True, overflow="ellipsis", ratio=2, min_width=12)
+    table.add_column("  Profile", no_wrap=True, overflow="ellipsis", ratio=2, min_width=12)
     table.add_column("Status", no_wrap=True, min_width=8)
     table.add_column("Game", no_wrap=True, overflow="ellipsis", ratio=2)
     table.add_column("Last seen", no_wrap=True)
@@ -595,10 +595,14 @@ def run(config_path: Path, headless: bool, interval: int | None, inline: bool) -
 @click.option("--days", default=120, show_default=True, type=click.IntRange(1, 3650),
               help="How much tracked history to analyse.")
 @click.option("--offline", is_flag=True, help="Use stored data only (no API calls).")
+@click.option("--game-details/--no-game-details", default=None,
+              help="Include top games, game sessions, library and achievements (default: the show_games setting).")
 @click.option("--json", "as_json", is_flag=True, help="Print the analysis as JSON.")
 @handle_errors
-def report(target: str, config_path: Path, games: int, days: int, offline: bool, as_json: bool) -> None:
-    """Full analysis of one profile: profile, activity, rhythm, timezone, games.
+def report(
+    target: str, config_path: Path, games: int, days: int, offline: bool, game_details: bool | None, as_json: bool
+) -> None:
+    """Full analysis of one profile: daily activity, rhythm, timezone and evidence.
 
     Works for any public profile. Tracked profiles also use their recorded history.
     """
@@ -618,7 +622,8 @@ def report(target: str, config_path: Path, games: int, days: int, offline: bool,
                 status.update(Text(f"{label}{suffix}"))
 
             data = build_report(steamid, config=config, db=db, client=client, deep_games=games, days=days, progress=progress)
-        for block in render_report(data, console.size.width):
+        show = config.show_games if game_details is None else game_details
+        for block in render_report(data, console.size.width, games=show):
             console.print(block)
     finally:
         if client:
@@ -703,7 +708,9 @@ def report_json(r) -> dict[str, Any]:
 @click.argument("target", required=False)
 @config_option
 @click.option("-n", "--limit", default=40, show_default=True, type=click.IntRange(1, 10000))
-@click.option("-k", "--kind", "kinds", multiple=True, type=click.Choice(TIMELINE_KINDS), help="Only these event kinds.")
+@click.option("-k", "--kind", "kinds", multiple=True, type=click.Choice(TIMELINE_KINDS),
+              help="Only these event kinds. Without it, level, library, playtime and achievement events "
+              "are left out unless the show_games setting is on.")
 @click.option("--since", help="Only events newer than this, e.g. 6h, 2d, 1w.")
 @handle_errors
 def history(target: str | None, config_path: Path, limit: int, kinds: tuple[str, ...], since: str | None) -> None:
@@ -714,13 +721,14 @@ def history(target: str | None, config_path: Path, limit: int, kinds: tuple[str,
         console.print(Text("No data recorded yet.", style="muted"))
         return
     steamid = resolve_steamid(target, make_client(config, required=False), db) if target else None
-    items = build_timeline(db, steamid, limit=limit, kinds=set(kinds) or None, since=_parse_since(since))
+    wanted = set(kinds) or (None if config.show_games else set(TIMELINE_KINDS) - GAME_KINDS)
+    items = build_timeline(db, steamid, limit=limit, kinds=wanted, since=_parse_since(since))
     names = _name_map(db)
     if not items:
         console.print(Text("No events found.", style="muted"))
         db.close()
         return
-    table = simple_table("Time", "Event", "Player", "Details")
+    table = simple_table("Time", "Event", "Profile", "Details")
     now = time.time()
     for item in items:
         table.add_row(
@@ -736,19 +744,29 @@ def history(target: str | None, config_path: Path, limit: int, kinds: tuple[str,
 @cli.command(short_help="Compare tracked profiles.")
 @config_option
 @click.option("--days", default=30, show_default=True, type=click.IntRange(1, 3650))
+@click.option("--game-details/--no-game-details", default=None,
+              help="Add in-game time, game sessions and top game (default: the show_games setting).")
 @handle_errors
-def stats(config_path: Path, days: int) -> None:
+def stats(config_path: Path, days: int, game_details: bool | None) -> None:
     """Side-by-side summary of all tracked profiles."""
     config = load_config(config_path)
+    games = config.show_games if game_details is None else game_details
     db = open_db(config, must_exist=True)
     if db is None or not config.target_users:
         console.print(Text("No data recorded yet.", style="muted"))
         return
     now = time.time()
     since = now - days * 86400
-    table = simple_table(
-        "Player", "Observed", "Online/day", "In game/day", "Hidden", "Sessions", "Top game", "Timezone", "Last online"
-    )
+    # "Active days" also shows how much was tracked: its second number counts the days tracked 12+ hours
+    headers = ["Profile", "Online per day", "Active days", "Usual hours", "While offline", "Timezone", "Last online"]
+    if games:
+        headers += ["In game per day", "Sessions", "Top game"]
+    table = simple_table(*headers)
+    # names, "09:30–01:00" and "UTC+3 (high)" stay whole; the other columns wrap to fit 80 columns
+    for index in (0, 3, 5):
+        table.columns[index].no_wrap = True
+    table.columns[0].max_width = 18
+    from .analysis.activity import daily_windows, typical_day
     from .evidence import gather
 
     with console.status("Analysing…"):
@@ -761,34 +779,48 @@ def stats(config_path: Path, days: int) -> None:
                 country=player.country if player else None, region=player.region if player else None, gaps=False,
             )
             rows = ev.rows
-            a = summarize_presence(rows)
-            s = summarize_sessions(db.sessions(sid, since=since), now=now, last_seen=stored[1] if stored else None)
             tz = ev.estimate(iterations=60)
+            # days and "usual hours" on their estimated clock when there is one, else yours (as in `report`)
+            offset = tz.local_offset if tz.usable and tz.local_offset is not None else fmt.display_offset_hours(now)
+            a = summarize_presence(rows, offset_hours=offset)
+            s = summarize_sessions(db.sessions(sid, since=since), now=now, last_seen=stored[1] if stored else None)
             top = a.games[0][0] if a.games else (s.per_game[0][0] if s.per_game else DASH)
             tz_text = Text(tz.label) if tz.local_offset is not None else Text(DASH, style="muted")
             if tz.local_offset is not None:
-                tz_text.append(f" · {tz.confidence}", style="muted")
+                tz_text.append(f" ({tz.confidence})", style="muted")
             last_online = max((r.ended_at for r in rows if r.state != 0), default=None)
-            table.add_row(
+            usual = typical_day(daily_windows(rows, offset)) if rows else None
+            cells: list[Any] = [
                 name,
-                f"{a.days:.1f} d" if a.observed else DASH,
                 fmt.hours(a.per_day(a.online)) if a.observed else DASH,
-                fmt.hours(a.per_day(a.in_game)) if a.observed else DASH,
+                f"{a.active_days}/{a.observed_days}" if a.observed_days else DASH,
+                f"{_clock(usual.first)}–{_clock(usual.last)}" if usual else Text(DASH, style="muted"),
                 fmt.hours(ev.hidden_seconds) if ev.hidden else Text(DASH, style="muted"),
-                str(s.count) if s.count else DASH,
-                Text(top, overflow="ellipsis"),
                 tz_text,
                 fmt.ago(last_online, now) if last_online else DASH,
-            )
+            ]
+            if games:
+                cells += [
+                    fmt.hours(a.per_day(a.in_game)) if a.observed else DASH,
+                    str(s.count) if s.count else DASH,
+                    Text(top, overflow="ellipsis"),
+                ]
+            table.add_row(*cells)
     console.print(table)
     console.print(
         Text(
-            f"Last {days} days · timezone confidence shown next to each estimate · "
-            "Hidden: play while appearing offline (estimated from library playtime, included in Online/day).",
+            f"Last {days} days · Active days: 10+ min online, of days tracked 12+ h · Usual hours: median first "
+            "and last time online, in their estimated time when there is a timezone estimate · While offline: "
+            "played while appearing offline (from library playtime, included in Online per day).",
             style="muted",
         )
     )
     db.close()
+
+
+def _clock(hour: float) -> str:
+    minutes = int(round((hour % 24) * 60)) % (24 * 60)
+    return f"{minutes // 60:02d}:{minutes % 60:02d}"
 
 
 # --------------------------------------------------------------------------- #

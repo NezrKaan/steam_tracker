@@ -62,7 +62,7 @@ TAGS = {
     "friends": "FRIENDS",
     "library": "LIBRARY",
     "playtime": "PLAYTIME",
-    "achievements": "ACHIEV",
+    "achievements": "UNLOCK",
     "alert": "ALERT",
     "error": "ERROR",
     "info": "INFO",

@@ -96,3 +96,28 @@ def test_rhythm_windows_follow_the_session_that_started_them():
     # day 2 starts with its own session at 14:00, not with the night's tail at 05:00
     assert (second.first, second.last) == (9.0, 13.0)
     assert second.online == 5.5 * HOUR  # 05:00-06:30 still counts as online time that day
+
+
+def test_first_online_today_knows_when_tracking_saw_it_begin():
+    from steam_tracker.analysis.activity import HOUR, first_online
+    from steam_tracker.database import PresenceRow
+
+    day0 = 20_000 * 86400  # a midnight in UTC
+    now = day0 + 15 * HOUR
+
+    def row(i, state, start_h, end_h):
+        return PresenceRow(i, "x", state, None, None, "desktop", day0 + start_h * HOUR, day0 + end_h * HOUR, False)
+
+    # offline overnight, then online at 08:15: seen begin
+    rows = [row(1, 0, -3, 8.25), row(2, 1, 8.25, 9), row(3, 0, 9, 12), row(4, 1, 12, 13)]
+    assert first_online(rows, day0, now) == (day0 + 8.25 * HOUR, True)
+    # a session from 23:30 that ran past midnight: today's online time began yesterday
+    rows = [row(1, 0, -5, -0.5), row(2, 1, -0.5, 0.5), row(3, 2, 0.5, 1), row(4, 0, 1, 9), row(5, 1, 9, 10)]
+    assert first_online(rows, day0, now) is None
+    # ...but one that ended before midnight does not count
+    rows = [row(1, 0, -5, -2), row(2, 1, -2, -1), row(3, 0, -1, 9), row(4, 1, 9, 10)]
+    assert first_online(rows, day0, now) == (day0 + 9 * HOUR, True)
+    # already online when the tracker started at 10:00: they came online then or earlier
+    rows = [row(1, 1, 10, 11), row(2, 0, 11, 14)]
+    assert first_online(rows, day0, now) == (day0 + 10 * HOUR, False)
+    assert first_online([], day0, now) is None

@@ -36,7 +36,14 @@ from urllib.parse import parse_qs, urlparse
 
 from .. import __version__
 from ..analysis import geo
-from ..analysis.activity import daily_series, hour_grid, summarize_presence, summarize_sessions
+from ..analysis.activity import (
+    daily_series,
+    daily_windows,
+    hour_grid,
+    summarize_presence,
+    summarize_sessions,
+    typical_day,
+)
 from ..config import EVENT_KINDS, TrackerConfig
 from ..database import Database
 from ..evidence import Social, gather
@@ -141,6 +148,7 @@ def api_meta(app: WebApp, req: Request) -> dict[str, Any]:
         "targets": len(c.target_users),
         "language": c.language,
         "display_timezone": c.display_timezone,
+        "show_games": c.show_games,
         "engine": app.engine.state,
         "config_path": str(app.config_path),
         "config_exists": app.config_exists,
@@ -308,11 +316,16 @@ def api_compare(app: WebApp, req: Request) -> dict[str, Any]:
             country=player.country if player else None, region=player.region if player else None,
         )
         rows = ev.rows
-        a = summarize_presence(rows, offset_hours=viewer_offset)
-        s = summarize_sessions(app.db.sessions(sid, since=since), now=now, last_seen=stored[1] if stored else None)
         tz = ev.estimate(iterations=60)
+        # days and "usually online" on their estimated clock when there is one (as on the profile
+        # page), else the viewer's; the hourly rhythm below is always in the viewer's time
+        theirs = bool(tz.usable and tz.local_offset is not None)
+        usual_offset = tz.local_offset if theirs and tz.local_offset is not None else viewer_offset
+        a = summarize_presence(rows, offset_hours=usual_offset)
+        s = summarize_sessions(app.db.sessions(sid, since=since), now=now, last_seen=stored[1] if stored else None)
         grid = hour_grid(rows, offset_hours=viewer_offset)
         series = daily_series(rows, viewer_offset)[-days:]
+        usual = typical_day(daily_windows(rows, usual_offset)) if rows else None
         rows_out.append(
             {
                 "steamid": sid,
@@ -320,6 +333,11 @@ def api_compare(app: WebApp, req: Request) -> dict[str, Any]:
                 "avatar": player.avatar_url if player else None,
                 "observed_days": round(a.days, 1),
                 "online_per_day": round(a.per_day(a.online)),
+                "active_days": a.active_days,
+                "observed_full_days": a.observed_days,
+                "usual": None
+                if usual is None
+                else {"first": round(usual.first, 2), "last": round(usual.last, 2), "theirs": theirs, "offset": usual_offset},
                 "in_game_per_day": round(a.per_day(a.in_game)),
                 "sessions": s.count,
                 "median_session": round(s.median) if s.complete else None,
@@ -380,6 +398,7 @@ def settings_json(app: WebApp) -> dict[str, Any]:
         "collect": c.collect.model_dump(),
         "display_timezone": c.display_timezone,
         "language": c.language,
+        "show_games": c.show_games,
         "notifiers": notifiers,
         "notify_events": c.notify_events,
         "event_kinds": list(EVENT_KINDS),
@@ -403,6 +422,7 @@ EDITABLE = (
     "collect",
     "display_timezone",
     "language",
+    "show_games",
     "notifiers",
     "notify_events",
     "alert_rules",

@@ -131,9 +131,13 @@ def test_report_offline_on_history(demo, steam):
     result = invoke("report", "Kestrel", "--offline")
     assert result.exit_code == 0, result.output
     out = result.output
-    for heading in ("PROFILE", "ACTIVITY", "DAILY RHYTHM", "TIMEZONE ESTIMATE", "GAMES", "RECENT EVENTS", "NAME HISTORY"):
+    for heading in ("PROFILE", "DAILY ACTIVITY", "DAILY RHYTHM", "TIMEZONE ESTIMATE", "RECENT EVENTS", "NAME HISTORY"):
         assert heading in out
-    assert "UTC+3" in out and "Türkiye" in out
+    assert "UTC+3" in out and "Türkiye" in out and "Usually online" in out
+    # daily activity comes first; game details only when asked for
+    assert "GAME DETAILS" not in out and "In game" not in out and "Library" not in out
+    detailed = invoke("report", "Kestrel", "--offline", "--game-details").output
+    assert "GAME DETAILS" in detailed and "In game" in detailed and "Library" in detailed
 
 
 def test_report_json(demo, steam):
@@ -158,7 +162,7 @@ def test_report_live_untracked_profile(steam, workdir):
     ]}
     steam.achievements[(sid, 570)] = [{"apiname": f"A{i}", "achieved": 1, "unlocktime": 1_766_000_000 + i * 7200,
                                        "name": f"A{i}"} for i in range(40)]
-    result = invoke("report", sid)
+    result = invoke("report", sid, "--game-details")
     assert result.exit_code == 0, result.output
     out = result.output
     assert "Stranger" in out and "not tracked" in out and "live data" in out
@@ -171,9 +175,13 @@ def test_history_stats_export_doctor(demo, steam, workdir):
     steam.set(summary("76561197960287930", "Rabscuttle"))
     history = invoke("history", "-n", "5")
     assert history.exit_code == 0 and history.output.count("\n") >= 5
+    # game events are left out unless asked for (or show_games is on)
+    assert "LEVEL" not in invoke("history", "-n", "400").output
     assert "LEVEL" in invoke("history", "--kind", "level").output
     stats = invoke("stats", "--days", "30")
     assert stats.exit_code == 0 and "Kestrel" in stats.output and "UTC+3" in stats.output
+    assert "Usual hours" in stats.output and "Rust" not in stats.output  # no top game by default
+    assert "Rust" in invoke("stats", "--days", "30", "--game-details").output
 
     result = invoke("export", "out")
     assert result.exit_code == 0

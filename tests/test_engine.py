@@ -193,7 +193,7 @@ def test_deep_refresh_events(tmp_path):
     texts = [(e.kind, e.text) for e in tracker.events]
     assert ("level", "Level 10 → 11") in texts
     assert ("bans", "Game ban recorded (total 1)") in texts
-    assert ("playtime", "+1h 40m in Counter-Strike 2") in texts
+    assert ("playtime", "Steam playtime +1h 40m in Counter-Strike 2") in texts
     assert ("achievements", "Unlocked “Ace” in Counter-Strike 2") in texts
     assert any(k == "friends" and t.startswith("Added friend") for k, t in texts)
     assert db.playtime_log(A)[-1]["minutes"] == 700
@@ -254,7 +254,7 @@ def test_transient_empty_lists_are_not_reported(tmp_path):
     games[19] = dict(games[19], playtime_forever=160)
     steam.library[A] = {"game_count": 20, "games": games}
     collector.refresh_library(A, 4.0)
-    assert [e.text for e in events] == ["+1h 00m in G20"]
+    assert [e.text for e in events] == ["Steam playtime +1h 00m in G20"]
     db.close()
 
 

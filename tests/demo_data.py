@@ -154,7 +154,11 @@ def _story(db: Database, now: float, days: int, rng: random.Random) -> None:
 
     # -- Kestrel plays Rust late at night while appearing offline ---------------------
     hidden: list[tuple[float, float, int]] = []
-    starts = [day0 - back * DAY + 20 * HOUR + 15 * 60 for back in (6, 4)] + [now - 5.3 * HOUR]
+    # 23:15 in Türkiye (20:15 UTC): the two older nights, and the latest such night before now
+    latest = day0 + 20 * HOUR + 15 * 60
+    if latest + 2.6 * HOUR > now:
+        latest -= DAY
+    starts = [day0 - back * DAY + 20 * HOUR + 15 * 60 for back in (6, 4)] + [latest]
     for a in starts:
         b = a + rng.randint(110, 150) * 60
         _set_presence(db, kes.steamid, a - 20 * 60, b + 25 * 60, 0, None)

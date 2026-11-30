@@ -7,12 +7,14 @@ from rich.text import Text
 
 from .. import fmt
 from ..analysis import geo
+from ..analysis.activity import daily_windows, typical_day
 from ..analysis.hidden import HIDDEN_CLIENT
 from ..analysis.timezone import TimezoneEstimate
 from ..collectors import bans_clean
 from ..models import CLIENT_LABELS, VISIBILITY_LABELS
 from ..report import ReportData
 from ..steamid import to_steam2, to_steam3
+from ..timeline import GAME_KINDS, TimelineItem
 from .theme import DASH, DOT, RING, state_label, state_style, tag_style, tag_text
 from .widgets import PlainTable, dash, hbar, heatmap, hour_chart, indent, kv_grid, section
 
@@ -21,28 +23,21 @@ WEEKDAY_NAMES = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturd
 CONFIDENCE_STYLE = {"high": "ok", "medium": "accent", "low": "warn", "none": "muted"}
 
 
-def render_report(r: ReportData, width: int = 100) -> list[RenderableType]:
+def render_report(r: ReportData, width: int = 100, games: bool = False) -> list[RenderableType]:
+    """Daily activity first. Game details (top games, sessions, library, achievements, level)
+    only with `games` (the `show_games` setting or `--game-details`)."""
     columns = 2 if width >= 96 else 1
     out: list[RenderableType] = [_title(r, width)]
 
     out.append(section("Profile"))
-    out.append(indent(kv_grid(_profile_rows(r), columns=columns)))
+    out.append(indent(kv_grid(_profile_rows(r, games), columns=columns)))
 
-    if r.activity or r.sessions:
+    if r.activity or (games and r.sessions):
         note = None
         if r.activity and r.activity.first_seen:
             note = f"{fmt.date(r.activity.first_seen)} → {fmt.date(r.activity.last_seen)}"
-        out.append(section("Activity", note))
-        out.append(indent(kv_grid(_activity_rows(r), columns=columns)))
-
-    coverage = _coverage(r)
-    if coverage is not None:
-        out.append(section("Hidden play & tracking gaps"))
-        out.append(indent(coverage))
-
-    if r.partners:
-        out.append(section("Plays together with"))
-        out.append(indent(_partners(r)))
+        out.append(section("Daily activity", note))
+        out.append(indent(kv_grid(_activity_rows(r, games), columns=columns)))
 
     rhythm = _rhythm(r)
     if rhythm is not None:
@@ -53,14 +48,24 @@ def render_report(r: ReportData, width: int = 100) -> list[RenderableType]:
         out.append(section("Timezone estimate"))
         out.append(indent(_timezone(r.timezone, r)))
 
-    games = _games(r, width)
-    if games is not None:
-        out.append(section("Games"))
-        out.append(indent(games))
+    coverage = _coverage(r)
+    if coverage is not None:
+        out.append(section("Appearing offline & tracking gaps"))
+        out.append(indent(coverage))
 
-    if r.timeline:
+    if r.partners:
+        out.append(section("Plays together with"))
+        out.append(indent(_partners(r)))
+
+    detail = _games(r, width) if games else None
+    if detail is not None:
+        out.append(section("Game details"))
+        out.append(indent(detail))
+
+    timeline = [i for i in r.timeline if games or i.kind not in GAME_KINDS]
+    if timeline:
         out.append(section("Recent events"))
-        out.append(indent(_timeline(r)))
+        out.append(indent(_timeline(timeline, r.now)))
 
     if r.name_history:
         out.append(section("Name history"))
@@ -126,22 +131,25 @@ def _last_online(r: ReportData) -> float | None:
     return max(times) if times else None
 
 
-def _profile_rows(r: ReportData) -> list[tuple[str, RenderableType | str | None]]:
+def _profile_rows(r: ReportData, games: bool = False) -> list[tuple[str, RenderableType | str | None]]:
     p = r.player
     rows: list[tuple[str, RenderableType | str | None]] = []
     if p is not None:
         rows.append(("Visibility", VISIBILITY_LABELS.get(p.visibility, str(p.visibility))))
         country = geo.country_name(p.country)
-        rows.append(("Country", f"{country} ({p.country})" if country else None))
+        region = geo.region_name(p.country, p.region)
+        # what the profile says, not a verified location
+        rows.append(("Location", f"{country} ({p.country}){', ' + region if region else ''}" if country else None))
         rows.append(("Real name", p.realname))
         if p.created:
             rows.append(("Account age", f"{fmt.account_age(p.created, r.now)} · since {fmt.date(p.created)}"))
         else:
             rows.append(("Account age", None))
-    if r.level:
-        rows.append(("Level", f"{r.level['level']} · {r.level['badges']} badges · {r.level['xp']:,} XP"))
-    else:
-        rows.append(("Level", None))
+    if games:
+        if r.level:
+            rows.append(("Level", f"{r.level['level']} · {r.level['badges']} badges · {r.level['xp']:,} XP"))
+        else:
+            rows.append(("Level", None))
     rows.append(("Bans", _bans(r.bans)))
     if r.friends is None:
         rows.append(("Friends", None))
@@ -159,8 +167,10 @@ def _profile_rows(r: ReportData) -> list[tuple[str, RenderableType | str | None]
             if newest:
                 text.append(f"  newest {fmt.ago(newest, r.now)}", style="muted")
         rows.append(("Friends", text))
-    lib = r.library_summary
-    if r.library and r.library.get("private"):
+    lib = r.library_summary if games else None
+    if not games:
+        pass  # library, platforms and achievements are game details
+    elif r.library and r.library.get("private"):
         rows.append(("Library", Text("Private", style="muted")))
     elif lib:
         text = Text(f"{lib.count:,} games · {fmt.minutes_as_hours(lib.minutes)}")
@@ -175,9 +185,9 @@ def _profile_rows(r: ReportData) -> list[tuple[str, RenderableType | str | None]
             rows.append(("Last played", f"{lib.last_played.name} · {fmt.ago(lib.last_played.last_played, r.now)}"))
     else:
         rows.append(("Library", None))
-    if r.achievements.get("games"):
+    if games and r.achievements.get("games"):
         a = r.achievements
-        rows.append(("Achievements", f"{a['unlocked']:,} in {a['games']} games checked · {a['perfect']} perfect"))
+        rows.append(("Achievements", f"{a['unlocked']:,} in {a['games']} games checked · every achievement in {a['perfect']}"))
     if p is not None and p.last_logoff:
         rows.append(("Last logoff", f"{fmt.ago(p.last_logoff, r.now)} · {fmt.stamp(p.last_logoff, r.now)}"))
     return rows
@@ -203,7 +213,7 @@ def _bans(bans: dict | None) -> RenderableType | None:
     return text
 
 
-def _activity_rows(r: ReportData) -> list[tuple[str, RenderableType | str | None]]:
+def _activity_rows(r: ReportData, games: bool = False) -> list[tuple[str, RenderableType | str | None]]:
     rows: list[tuple[str, RenderableType | str | None]] = []
     a = r.activity
     if a and a.observed > 0:
@@ -213,8 +223,12 @@ def _activity_rows(r: ReportData) -> list[tuple[str, RenderableType | str | None
         if hidden:
             online.append(f" · incl. {fmt.hours(hidden)} while appearing offline", style="muted")
         rows.append(("Online", online))
-        rows.append(("In game", f"{fmt.hours(a.in_game)} · {fmt.hours(a.per_day(a.in_game))}/day"))
-        rows.append(("Active days", f"{a.active_days} of {max(a.observed_days, a.active_days)}"))
+        usual = typical_day(daily_windows(r.presence, r.grid_offset)) if r.presence else None
+        if usual is not None:
+            rows.append(("Usually online", f"{_hhmm(usual.first)} – {_hhmm(usual.last)} · {r.grid_clock}"))
+        if games:
+            rows.append(("In game", f"{fmt.hours(a.in_game)} · {fmt.hours(a.per_day(a.in_game))}/day"))
+        rows.append(("Active days", f"{a.active_days} of {max(a.observed_days, a.active_days)} fully tracked"))
         if a.longest_online:
             rows.append(("Longest online", f"{fmt.duration(a.longest_online)} · {fmt.date(a.longest_online_start)}"))
         clients = {k: v for k, v in a.clients.items() if k != HIDDEN_CLIENT}
@@ -231,7 +245,7 @@ def _activity_rows(r: ReportData) -> list[tuple[str, RenderableType | str | None
                 rows.append(("Busiest day", f"{WEEKDAY_NAMES[best_day[0]]} · {best_day[1]:.1f} h online"))
         last = _last_online(r)
         rows.append(("Last online", fmt.ago(last, r.now) if last else None))
-    s = r.sessions
+    s = r.sessions if games else None
     if s and s.count:
         text = Text(f"{s.count:,}")
         if s.complete:
@@ -359,7 +373,7 @@ def _coverage(r: ReportData) -> RenderableType | None:
         total = sum(h.seconds for h in r.hidden)
         head = Text(f"{fmt.duration(total)} in {len(r.hidden)} stretch{'es' if len(r.hidden) != 1 else ''}")
         head.append("  · estimated from library playtime and achievement times; counted as active", style="muted")
-        grid.add_row("Hidden play", head)
+        grid.add_row("While offline", head)
         for h in sorted(r.hidden, key=lambda x: x.end, reverse=True)[:6]:
             line = Text(f"{fmt.stamp(h.start, r.now)} → {fmt.clock(h.end, seconds=False)}  ")
             line.append(f"{h.game or 'unknown game'}", style="")
@@ -450,14 +464,14 @@ def _games(r: ReportData, width: int) -> RenderableType | None:
     return outer
 
 
-def _timeline(r: ReportData) -> Table:
+def _timeline(items: list[TimelineItem], now: float) -> Table:
     grid = PlainTable.grid(padding=(0, 2))
     grid.add_column(style="muted", no_wrap=True)
     grid.add_column(no_wrap=True)
     grid.add_column(overflow="fold")
-    for item in r.timeline:
+    for item in items:
         grid.add_row(
-            fmt.stamp(item.at, r.now),
+            fmt.stamp(item.at, now),
             Text(tag_text(item.kind), style=tag_style(item.kind)),
             Text(item.text, style="muted" if item.kind == "playtime" else ""),
         )

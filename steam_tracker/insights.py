@@ -11,7 +11,7 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 from .analysis import geo
-from .analysis.activity import DAY, HOUR, daily_series, daily_windows
+from .analysis.activity import ACTIVE_DAY, DAY, HOUR, TRACKED_DAY, daily_series, daily_windows, typical_day
 from .collectors import bans_clean
 from .report import ReportData
 
@@ -38,12 +38,12 @@ T: dict[str, dict[str, str]] = {
         "clock_their": "their time",
         "clock_your": "your time",
         "data_thin": "Only {days} of tracking so far. Patterns become reliable after about a week of continuous tracking.",
-        "tz_match": "Likely timezone {label} ({conf} confidence): activity timing agrees with the profile country ({country}).",
-        "tz_near": "Likely timezone {label} ({conf} confidence): activity timing ({activity}) is consistent with the profile country ({country}).",
-        "tz_mismatch": "Activity timing points to {label} ({conf} confidence), but the profile country {country} uses {country_zones}. The country may be outdated or the player keeps unusual hours.",
+        "tz_match": "Likely timezone {label} ({conf} confidence): activity timing agrees with the location on the profile ({country}).",
+        "tz_near": "Likely timezone {label} ({conf} confidence): activity timing ({activity}) is consistent with the location on the profile ({country}).",
+        "tz_mismatch": "Activity timing points to {label} ({conf} confidence), but the location on the profile, {country}, uses {country_zones}. The location may be outdated, or they keep unusual hours.",
         "tz_only": "Activity timing suggests {label} ({conf} confidence), likely range {range}. This assumes a typical sleep schedule.",
         "tz_friends": "Likely timezone {label} ({conf} confidence): activity timing is consistent with where most friends are ({country}, {share} of friends with a public country).",
-        "tz_friends_profile": " The profile country ({profile}) does not match.",
+        "tz_friends_profile": " The location on the profile ({profile}) does not match.",
         "hidden": "Played about {total} while appearing offline{games}. Found by comparing library playtime and achievement unlocks with the times the profile showed as offline; this time is counted as active everywhere.",
         "hidden_games": " (mostly {game})",
         "untracked": "The tracker was not watching for {total} in this period ({count}, longest {longest}). That time is shown as unknown and is never counted as offline.",
@@ -63,16 +63,16 @@ T: dict[str, dict[str, str]] = {
         "typical_regular": "Logoff time is very regular (most days within ±{spread}).",
         "typical_irregular": "Logoff times vary a lot from day to day.",
         "night_owl": "Night owl: {pct} of online time falls between 00:00 and 05:00 ({clock}).",
-        "weekend_more": "Plays more at weekends: {ratio}× the weekday average ({we} per weekend day vs {wd} per weekday).",
+        "weekend_more": "Online more at weekends: {ratio}× the weekday average ({we} per weekend day vs {wd} per weekday).",
         "weekday_more": "More active on weekdays than at weekends ({wd} per weekday vs {we} per weekend day).",
         "weekend_same": "Similar amount of activity on weekdays and weekends (~{wd} online per day).",
         "work_hours": "Rarely online on weekday daytimes (09:00–17:00) but active at those hours at weekends, consistent with work or school hours.",
         "daily_avg": "Online {online} per day on average, {pct} of it in game.",
-        "trend_up": "Playing more lately: online time is up {pct} compared with the previous week.",
-        "trend_down": "Playing less lately: online time is down {pct} compared with the previous week.",
+        "trend_up": "Online more lately: online time is up {pct} compared with the previous week.",
+        "trend_down": "Online less lately: online time is down {pct} compared with the previous week.",
         "trend_flat": "Activity is steady week over week.",
-        "every_day": "Online almost every day ({active} of {days} days).",
-        "occasional": "Online only occasionally ({active} of {days} days).",
+        "every_day": "Online almost every day ({active} of {days} fully tracked days).",
+        "occasional": "Online only occasionally ({active} of {days} fully tracked days).",
         "focus": "Mostly plays {game}: {pct} of tracked game time.",
         "variety": "Plays a mix of games; most time in {games}.",
         "sessions_long": "Long gaming sessions: median {median}, longest {longest} ({game}).",
@@ -101,12 +101,12 @@ T: dict[str, dict[str, str]] = {
         "clock_their": "onun saatiyle",
         "clock_your": "sizin saatinizle",
         "data_thin": "Şimdiye kadar sadece {days} takip verisi var. Kalıplar yaklaşık bir haftalık kesintisiz takipten sonra güvenilir hale gelir.",
-        "tz_match": "Muhtemel saat dilimi {label} ({conf} güven): aktivite saatleri profildeki ülkeyle ({country}) uyumlu.",
-        "tz_near": "Muhtemel saat dilimi {label} ({conf} güven): aktivite saatleri ({activity}) profildeki ülkeyle ({country}) tutarlı.",
-        "tz_mismatch": "Aktivite saatleri {label} gösteriyor ({conf} güven), ama profildeki ülke {country} ({country_zones}). Ülke bilgisi eski olabilir ya da oyuncu alışılmadık saatlerde aktif.",
+        "tz_match": "Muhtemel saat dilimi {label} ({conf} güven): aktivite saatleri profildeki konumla ({country}) uyumlu.",
+        "tz_near": "Muhtemel saat dilimi {label} ({conf} güven): aktivite saatleri ({activity}) profildeki konumla ({country}) tutarlı.",
+        "tz_mismatch": "Aktivite saatleri {label} gösteriyor ({conf} güven), ama profildeki konum {country} ({country_zones}). Konum bilgisi eski olabilir ya da alışılmadık saatlerde aktif.",
         "tz_only": "Aktivite saatlerine göre {label} ({conf} güven), olası aralık {range}. Bu tahmin olağan bir uyku düzeni varsayar.",
         "tz_friends": "Muhtemel saat dilimi {label} ({conf} güven): aktivite saatleri arkadaşlarının çoğunun bulunduğu yerle tutarlı ({country}, ülkesi görünen arkadaşların {share} kadarı).",
-        "tz_friends_profile": " Profildeki ülke ({profile}) uyuşmuyor.",
+        "tz_friends_profile": " Profildeki konum ({profile}) uyuşmuyor.",
         "hidden": "Çevrimdışı görünürken yaklaşık {total} oynadı{games}. Kütüphanedeki oynama süresi ve başarım saatleri, profilin çevrimdışı göründüğü saatlerle karşılaştırılarak bulundu; bu süre her yerde aktif zamana sayılıyor.",
         "hidden_games": " (çoğunlukla {game})",
         "untracked": "Bu dönemde takip toplam {total} yapılamadı ({count}, en uzunu {longest}). Bu süre bilinmiyor olarak gösteriliyor ve asla çevrimdışı sayılmıyor.",
@@ -126,16 +126,16 @@ T: dict[str, dict[str, str]] = {
         "typical_regular": "Çıkış saati çok düzenli (çoğu gün ±{spread} içinde).",
         "typical_irregular": "Çıkış saatleri günden güne çok değişiyor.",
         "night_owl": "Gece kuşu: çevrimiçi süresinin {pct} kadarı 00:00–05:00 arasında ({clock}).",
-        "weekend_more": "Hafta sonu daha çok oynuyor: hafta içi ortalamasının {ratio} katı (hafta sonu günde {we}, hafta içi {wd}).",
+        "weekend_more": "Hafta sonu daha çok çevrimiçi: hafta içi ortalamasının {ratio} katı (hafta sonu günde {we}, hafta içi {wd}).",
         "weekday_more": "Hafta içi daha aktif (hafta içi günde {wd}, hafta sonu {we}).",
         "weekend_same": "Hafta içi ve hafta sonu benzer düzeyde aktif (günde ~{wd}).",
         "work_hours": "Hafta içi gündüz (09:00–17:00) nadiren çevrimiçi, ama hafta sonu bu saatlerde aktif; bu, iş ya da okul saatleriyle uyumlu.",
         "daily_avg": "Ortalama günde {online} çevrimiçi; bunun {pct} kadarı oyunda.",
-        "trend_up": "Son günlerde daha çok oynuyor: çevrimiçi süre önceki haftaya göre {pct} arttı.",
-        "trend_down": "Son günlerde daha az oynuyor: çevrimiçi süre önceki haftaya göre {pct} azaldı.",
+        "trend_up": "Son günlerde daha çok çevrimiçi: çevrimiçi süre önceki haftaya göre {pct} arttı.",
+        "trend_down": "Son günlerde daha az çevrimiçi: çevrimiçi süre önceki haftaya göre {pct} azaldı.",
         "trend_flat": "Aktivite haftadan haftaya istikrarlı.",
-        "every_day": "Neredeyse her gün çevrimiçi ({days} günün {active} günü).",
-        "occasional": "Sadece ara sıra çevrimiçi ({days} günün {active} günü).",
+        "every_day": "Neredeyse her gün çevrimiçi (tam takip edilen {days} günün {active} günü).",
+        "occasional": "Sadece ara sıra çevrimiçi (tam takip edilen {days} günün {active} günü).",
         "focus": "Çoğunlukla {game} oynuyor: takip edilen oyun süresinin {pct} kadarı.",
         "variety": "Farklı oyunlar oynuyor; en çok vakit geçirdiği oyunlar: {games}.",
         "sessions_long": "Uzun oyun oturumları: ortanca {median}, en uzunu {longest} ({game}).",
@@ -227,7 +227,19 @@ def _hour_window(values: list[float | None], quiet: bool) -> tuple[int, int] | N
     return _window(values, quiet=quiet)
 
 
-def build_insights(r: ReportData, lang: str = "en") -> list[Insight]:
+# Daily activity first; game details last (and only when asked for).
+CATEGORY_ORDER = ("timezone", "schedule", "activity", "data", "profile", "games")
+
+
+def build_insights(r: ReportData, lang: str = "en", games: bool = True) -> list[Insight]:
+    out = _build_insights(r, lang)
+    if not games:
+        out = [i for i in out if i.category != "games"]
+    rank = {c: n for n, c in enumerate(CATEGORY_ORDER)}
+    return sorted(out, key=lambda i: rank.get(i.category, len(rank)))
+
+
+def _build_insights(r: ReportData, lang: str = "en") -> list[Insight]:
     lang = lang if lang in LANGS else "en"
     out: list[Insight] = []
     tz = r.timezone
@@ -301,21 +313,15 @@ def build_insights(r: ReportData, lang: str = "en") -> list[Insight]:
                 )
             )
 
-    windows = daily_windows(rows, offset) if rows else []
-    # Only ends the tracker actually saw: a day cut short by downtime says nothing about bedtime.
-    firsts = [w.first for w in windows if not w.first_open]
-    lasts = [w.last for w in windows if not w.last_open]
-    if len(firsts) >= 4 and len(lasts) >= 4:
-        first = statistics.median(firsts) + 5
-        last = statistics.median(lasts) + 5
-        text = _t(lang, "typical_day", first=clock(_round_quarter(first)), last=clock(_round_quarter(last)), clock=clock_label)
-        if len(lasts) >= 6:
-            q = statistics.quantiles(lasts, n=4)
-            spread = (q[2] - q[0]) / 2
-            if spread <= 0.75:
-                text += " " + _t(lang, "typical_regular", spread=dur(max(spread, 0.25) * HOUR, lang))
-            elif spread >= 2.5:
-                text += " " + _t(lang, "typical_irregular")
+    usual = typical_day(daily_windows(rows, offset)) if rows else None
+    if usual is not None:
+        text = _t(
+            lang, "typical_day", first=clock(usual.first), last=clock(usual.last), clock=clock_label
+        )
+        if usual.spread is not None and usual.spread <= 0.75:
+            text += " " + _t(lang, "typical_regular", spread=dur(max(usual.spread, 0.25) * HOUR, lang))
+        elif usual.spread is not None and usual.spread >= 2.5:
+            text += " " + _t(lang, "typical_irregular")
         out.append(Insight("typical_day", "schedule", "neutral", text, "rhythm"))
 
     if enough and their_clock and r.grid is not None:
@@ -327,7 +333,7 @@ def build_insights(r: ReportData, lang: str = "en") -> list[Insight]:
             )
 
     days = daily_series(rows, offset) if rows else []
-    observed_days = [d for d in days if d.observed >= 12 * HOUR]
+    observed_days = [d for d in days if d.observed >= TRACKED_DAY]
 
     # -- weekdays vs weekends ------------------------------------------------
     weekdays = [d for d in observed_days if d.weekday < 5]
@@ -398,7 +404,7 @@ def build_insights(r: ReportData, lang: str = "en") -> list[Insight]:
                 else:
                     out.append(Insight("trend", "activity", "neutral", _t(lang, "trend_flat"), "daily"))
     if len(observed_days) >= 5:
-        active = sum(1 for d in observed_days if d.online >= 600)
+        active = sum(1 for d in observed_days if d.online >= ACTIVE_DAY)
         ratio = active / len(observed_days)
         if ratio >= 0.85:
             out.append(Insight("consistency", "activity", "neutral", _t(lang, "every_day", active=active, days=len(observed_days)), "daily"))
@@ -513,7 +519,3 @@ def build_insights(r: ReportData, lang: str = "en") -> list[Insight]:
     if added or removed:
         out.append(Insight("friends", "profile", "neutral", _t(lang, "friends", added=added, removed=removed), None))
     return out
-
-
-def _round_quarter(hour: float) -> float:
-    return round(hour * 4) / 4

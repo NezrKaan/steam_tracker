@@ -1,5 +1,40 @@
 # Changelog
 
+## 3.3.0
+
+Steam Tracker is now built around one question: what does this person's day look like?
+
+### Changed
+- **Daily activity first.** The profile page, `report` and `stats` open with online time per day, active days,
+  the hours someone is usually online ("09:30–01:00, their time"), time active while appearing offline and the
+  timezone estimate. Conclusions are listed in that order too: timezone, schedule, activity, data, profile.
+- **Game details are hidden by default.** Top games, game session lengths, library, achievements, Steam level
+  and the playtime Steam reports are still collected, but only shown when `show_games` is on (*Settings →
+  Display → Game details*) or with `--game-details` on `report` and `stats`. While it is off, the live feed,
+  History, the profile timeline, `history` and the terminal dashboard also leave out level, library, playtime
+  and achievement events.
+- **Wording that could be misread:**
+  - "Finished X after 2m" is now "Stopped playing X after 2m": it is the end of a session, not a completed game.
+  - "+55m in X" is now "Steam playtime +55m in X": Steam's playtime counter grew, which is not a session.
+  - Achievements say "every achievement in N games" instead of "N completed".
+  - "Hidden play" is now "played while appearing offline" (or "While offline" where space is short).
+  - The profile's country is labelled as the location on the profile, with the state or province when given:
+    it is what the profile says, not a verified location.
+  - Tables say "Profile" instead of "Player"; the friends' countries chart says how many friends were checked.
+- Active days and the "online almost every day" conclusion now share one definition: days with 10+ minutes
+  online, out of days tracked for 12+ hours. Before, they could disagree (25/25 vs 23/23).
+- Typical first and last online times are rounded to the quarter hour everywhere, so the numbers and the
+  sentences match.
+- `stats` columns: Profile, Online per day, Active days, Usual hours, While offline, Timezone, Last online
+  (plus in-game time, sessions and top game with `--game-details`). The table fits 80 columns.
+
+### Added
+- Overview tiles show when each profile first came online today ("3h 16m online today, first at 05:48", or
+  "already on at 10:00" when tracking resumed while they were online). Left out when today's online time
+  started before midnight.
+- Compare shows active days and usual online hours (on their estimated clock when there is one).
+- README: a responsible-use section.
+
 ## 3.2.0
 
 ### Added

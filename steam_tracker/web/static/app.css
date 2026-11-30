@@ -106,6 +106,9 @@ main { max-width: 1280px; margin: 0 auto; padding: 28px 24px 80px; outline: none
 .page-title { font-family: var(--font-display); font-size: 30px; font-weight: 600; line-height: 1.15; margin: 0; }
 .page-sub { margin: 6px 0 0; color: var(--ink-2); max-width: 70ch; }
 h2.section { font-family: var(--font-display); font-size: 20px; font-weight: 600; margin: 34px 0 12px; }
+.section-sub { margin: -6px 0 14px; color: var(--ink-2); font-size: 14px; }
+.games-off { margin: 22px 0 0; color: var(--ink-3); font-size: 13px; }
+.nowrap { white-space: nowrap; }
 h3 { font-size: 15px; margin: 0; font-weight: 600; }
 .stack > * + * { margin-top: 16px; }
 .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
@@ -254,7 +257,9 @@ textarea.input { height: auto; padding: 10px 12px; resize: vertical; }
 /* Cells draw their own right/bottom hairlines; the container clips the outer ones. */
 .kpis { display: grid; grid-template-columns: repeat(var(--cols, 4), minmax(0, 1fr)); background: var(--surface); border: 1px solid var(--hairline); border-radius: var(--r-m); overflow: hidden; margin-bottom: 22px; }
 .kpi { padding: 14px 16px; box-shadow: 1px 0 0 var(--hairline), 0 1px 0 var(--hairline); }
-@media (max-width: 720px) { .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.kpi.fill { grid-column: span var(--span, 1); } /* the last tile fills its row */
+.card[id] { scroll-margin-top: 84px; } /* clear the sticky top bar when linked to */
+@media (max-width: 720px) { .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .kpi.fill { grid-column: auto; } }
 .kpi .label { color: var(--ink-2); font-size: 13px; }
 .kpi .value { font-family: var(--font-display); font-size: 26px; font-weight: 600; line-height: 1.2; margin-top: 2px; }
 .kpi .sub { color: var(--ink-3); font-size: 12px; }
