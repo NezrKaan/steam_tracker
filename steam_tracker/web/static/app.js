@@ -784,18 +784,25 @@
       }));
     }
     if (c.hourly && c.hourly.some((v) => v)) {
+      // Quiet hours come from this chart's own data and are already in its clock (the
+      // timezone estimate's quiet hours can come from another source, e.g. achievements).
       const bands = [];
-      if (tz && tz.quiet && tz.quiet[1] > 0) {
-        // quiet window is stored in UTC; shift it into the chart's clock
-        const start = ((tz.quiet[0] + Math.round(d.clock.offset)) % 24 + 24) % 24;
-        const end = start + tz.quiet[1];
-        bands.push({ from: start, to: Math.min(24, end), label: end - start >= 3 || end <= 24 ? t("chart.quiet") : null });
-        if (end > 24) bands.push({ from: 0, to: end - 24, label: start > 21 ? t("chart.quiet") : null });
+      const quiet = c.hourly_quiet && c.hourly_quiet[1] > 0 ? c.hourly_quiet : null;
+      if (quiet) {
+        const [start, length] = quiet;
+        const end = start + length;
+        bands.push({ from: start, to: Math.min(24, end) });
+        if (end > 24) bands.push({ from: 0, to: end - 24 });
       }
+      const unobserved = c.hourly.some((v) => v === null);
       figs.push(figure({
         id: "fig-hourly", title: t("chart.hourly"), sub: t("chart.hourly_sub", { clock: clockLabel }),
+        legend: quiet || unobserved ? legendOf([
+          quiet ? { label: t("chart.quiet", { range: `${F.hhmm(quiet[0])}–${F.hhmm((quiet[0] + quiet[1]) % 24)}` }), cls: "band" } : null,
+          unobserved ? { label: t("legend.not_observed"), cls: "tex-unknown" } : null]) : null,
         render: (el) => Charts.columns(el, {
-          categories: c.hourly.map((_, i) => i), series: [{ label: t("legend.online_share"), color: "var(--series-1)", values: c.hourly.map((v) => v || 0) }],
+          categories: c.hourly.map((_, i) => i), series: [{ label: t("legend.online_share"), color: "var(--series-1)", values: c.hourly }],
+          missingLabel: t("legend.not_observed"),
           height: 210, bands, yFormat: (v) => F.pct(v, 0), valueFormat: (v) => F.pct(v, 0), valueLabel: t("legend.online_share"),
           xLabel: (i) => (i % 3 === 0 ? String(i).padStart(2, "0") : ""), title: (i) => `${F.hhmm(i)}–${F.hhmm(i + 1)}`, ariaLabel: t("chart.hourly"),
         }),
@@ -861,7 +868,7 @@
       const st = c.states || {};
       const stateParts = [
         { name: t("legend.in_game"), value: d.kpis.in_game_total / 3600, color: "var(--st-ingame)" },
-        { name: t("legend.active"), value: Math.max(0, (st.online || 0) + (st.busy || 0) + (st.looking_to_play || 0) + (st.looking_to_trade || 0) - d.kpis.in_game_total / 3600), color: "var(--st-online)" },
+        { name: t("legend.active"), value: Math.max(0, (st.online || 0) + (st.busy || 0) + (st.looking_to_play || 0) + (st.looking_to_trade || 0) + (st.hidden || 0) - d.kpis.in_game_total / 3600), color: "var(--st-online)" },
         { name: t("legend.idle"), value: (st.away || 0) + (st.snooze || 0), color: "var(--st-away)" },
       ];
       figs.push(figure({
@@ -1263,8 +1270,8 @@
       const multiples = h("div", { class: "grid-2", style: "grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr))" }, withData.map((r) => figure({
         title: r.name, sub: t("compare.rhythm_sub", { tz: F.offset(data.viewer_offset) }),
         render: (el) => Charts.columns(el, {
-          categories: r.hourly.map((_, i) => i), series: [{ label: t("legend.online_share"), color: "var(--series-1)", values: r.hourly.map((v) => v || 0) }],
-          height: 130, minMax: 1, yFormat: (v) => F.pct(v, 0), valueLabel: t("legend.online_share"), maxBar: 10,
+          categories: r.hourly.map((_, i) => i), series: [{ label: t("legend.online_share"), color: "var(--series-1)", values: r.hourly }],
+          missingLabel: t("legend.not_observed"), height: 130, minMax: 1, yFormat: (v) => F.pct(v, 0), valueLabel: t("legend.online_share"), maxBar: 10,
           xLabel: (i) => (i % 6 === 0 ? String(i).padStart(2, "0") : ""), title: (i) => `${F.hhmm(i)}–${F.hhmm(i + 1)}`,
         }),
         table: () => ({ headers: [t("tbl.hour"), t("legend.online_share")], align: ["l", "r"], rows: r.hourly.map((v, i) => [F.hhmm(i), v === null ? "–" : F.pct(v, 0)]) }),

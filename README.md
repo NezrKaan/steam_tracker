@@ -1,5 +1,12 @@
 # Steam Tracker v3
 
+> **Lavirent Challenge 0.1, a free OSINT CTF, opens at 18:00 UK time on Tuesday 1 December 2026.**
+> Work out where two photographs were taken, then follow a trail of clues. It runs in the browser with
+> nothing to install, everyone who finishes goes on a public board, and there are two prizes for finishers
+> until 31 December. Made by the maintainer of this repo.
+>
+> **[Play at ctf.lavirent.com →](https://ctf.lavirent.com/play)** · [Board](https://ctf.lavirent.com/board) · [Rules](https://ctf.lavirent.com/rules)
+
 An OSINT tool that works out a person's **daily routine** from their **public** Steam presence: when they
 usually come online and log off, how their week is shaped, which timezone they most likely live in (with an
 honest confidence level), when they are active while appearing offline, and who they spend time with.

@@ -139,3 +139,25 @@ def test_friends_can_stand_in_for_a_wrong_profile_country():
     assert est.country_match is False and est.friends_match is True
     assert est.corroboration == "friends" and est.local_offset == 3
     assert "does not match" in est.basis
+
+
+def test_peak_window_is_the_long_evening_not_one_stray_hour():
+    # one 90% hour after midnight, but the whole evening sits at ~88%
+    from steam_tracker.analysis.timezone import _window
+
+    hourly = [0.64, 0.90, 0.51, 0.29, 0.17, 0.01, 0, 0, 0, 0, 0, 0.07,
+              0.32, 0.37, 0.47, 0.44, 0.39, 0.46, 0.88, 0.88, 0.87, 0.75, 0.86, 0.89]
+    assert _window(hourly, quiet=False) == (18, 6)  # 18:00-00:00, not 01:00-02:00
+    assert _window(hourly, quiet=True) == (4, 8)
+
+
+def test_quiet_window_prefers_the_longest_quiet_stretch_and_stops_at_unobserved_hours():
+    from steam_tracker.analysis.timezone import _window
+
+    hourly: list[float | None] = [1.0] * 24
+    hourly[4] = 0.0  # a single quiet hour first ...
+    for h in range(16, 24):
+        hourly[h] = 0.0  # ... and a long quiet evening later
+    assert _window(hourly, quiet=True) == (16, 8)
+    hourly[19] = None  # not observed: the stretch cannot run through it
+    assert _window(hourly, quiet=True) == (20, 4)

@@ -26,7 +26,7 @@ from ..collectors import bans_clean
 from ..database import Database, PresenceRow
 from ..engine import FIRST_LOOKBACK, TargetView, TrackerEvent
 from ..evidence import Gap
-from ..insights import build_insights
+from ..insights import build_insights, hourly_windows
 from ..models import CLIENT_LABELS, VISIBILITY_LABELS, PersonaState, Player
 from ..report import ReportData
 from ..steamid import to_steam2, to_steam3
@@ -334,6 +334,11 @@ def report_to_json(r: ReportData, lang: str = "en") -> dict[str, Any]:
             charts["strips"] = strips
     if r.grid is not None:
         charts["hourly"] = [_r(v, 4) for v in r.grid.hourly("online")]
+        windows = hourly_windows(r)
+        if windows:
+            # [start, length] in the chart's own clock, from the chart's own data (not the
+            # timezone estimate, whose quiet hours can come from achievements or friendships)
+            charts["hourly_quiet"] = list(windows[1])
         charts["heatmap"] = [[_r(v, 4) for v in row] for row in r.grid.matrix("online")]
     if a is not None:
         charts["games"] = [{"name": n, "hours": _r(sec / 3600)} for n, sec in a.games[:10]]

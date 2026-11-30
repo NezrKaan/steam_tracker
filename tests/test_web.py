@@ -422,3 +422,19 @@ def test_engine_start_stop_and_user_stop_is_respected(env):
     # a settings change must not silently restart tracking the user stopped
     client.put("/api/settings", body={"poll_interval": 60})
     assert not app.engine.running
+
+
+def test_hourly_chart_quiet_band_comes_from_the_chart_itself(env):
+    # The band used to be the timezone estimate's quiet window, which can come from another
+    # source (achievements, friendships) and so landed on hours shown at 100% online.
+    client, *_ = env
+    _, data, _ = client.get(f"/api/profile/{KESTREL}?lang=en")
+    hourly = data["charts"]["hourly"]
+    start, length = data["charts"]["hourly_quiet"]
+    observed = [v for v in hourly if v is not None]
+    limit = min(observed) + 0.2 * (max(observed) - min(observed))
+    for k in range(length):
+        value = hourly[(start + k) % 24]
+        assert value is not None and value <= limit, (start + k) % 24
+    text = next(i["text"] for i in data["insights"] if i["id"] == "peak_quiet")
+    assert f"{start:02d}:00–{(start + length) % 24:02d}:00" in text  # the band and the text agree

@@ -135,7 +135,9 @@
 
   // ------------------------------------------------------------------ columns
   /* opts: {categories, series:[{label,color,values}], stacked, height, yFormat, valueFormat,
-            xLabel(i)->string|null, title(i)->string, bands:[{from,to,label}], highlight, maxBar} */
+            xLabel(i)->string|null, title(i)->string, bands:[{from,to,label}], highlight, maxBar,
+            missingLabel} — with missingLabel, a column whose values are all null is drawn as
+            unknown (hatched) and its tooltip says so, instead of passing for 0. */
   function columns(el, opts) {
     const width = Math.max(260, el.clientWidth || 600);
     const height = opts.height || 220;
@@ -158,7 +160,15 @@
     for (const b of opts.bands || []) {
       const x0 = m.left + b.from * band, x1 = m.left + Math.min(n, b.to) * band;
       s("rect", { class: "band", x: x0, y: m.top, width: Math.max(0, x1 - x0), height: ih }, root);
-      if (b.label) bandLabels.push({ class: "band-label", x: x0 + 4, y: m.top + 11, text: b.label });
+      if (b.label) bandLabels.push({ class: "band-label", x: x0 + 4, y: m.top + 11, text: b.label, maxWidth: x1 - x0 - 8 });
+    }
+    const missing = (i) => !!opts.missingLabel && series.every((sr) => sr.values[i] === null || sr.values[i] === undefined);
+    const anyMissing = opts.categories.some((_, i) => missing(i));
+    if (anyMissing) {
+      const unknown = hatch(root, "var(--axis)", FILL_UNKNOWN);
+      for (let i = 0; i < n; i++) {
+        if (missing(i)) s("rect", { class: "unknown", x: m.left + band * i + 1, y: m.top, width: Math.max(1, band - 2), height: ih, rx: 2, style: `fill:${unknown}` }, root);
+      }
     }
     const grid = s("g", { class: "grid" }, root);
     for (const t of sc.ticks) {
@@ -201,16 +211,20 @@
       if (label) s("text", { class: "tick", x: cx, y: height - 8, "text-anchor": "middle", text: label }, root);
     }
 
-    for (const l of bandLabels) s("text", l, root); // on top of the bars, with a halo (CSS)
+    for (const { maxWidth, ...l } of bandLabels) {
+      // on top of the bars, with a halo (CSS); dropped when it would spill out of its band
+      const el = s("text", l, root);
+      el.dataset.maxWidth = String(maxWidth);
+    }
     const hover = s("g", {}, root);
     function focus(i, evt) {
       colGroups.forEach((g, k) => g.classList.toggle("dim", k !== i));
-      const rows = series.filter((sr) => !sr.optional || sr.values[i] > 0).map((sr) => ({
+      const rows = missing(i) ? [{ value: opts.missingLabel }] : series.filter((sr) => !sr.optional || sr.values[i] > 0).map((sr) => ({
         color: sr.color, label: series.length > 1 ? sr.label : opts.valueLabel || "",
         value: (opts.valueFormat || opts.yFormat || String)(sr.values[i] || 0),
       }));
-      if (opts.totalLabel && series.length > 1) rows.push({ value: (opts.valueFormat || String)(totals[i]), label: opts.totalLabel });
-      if (opts.extraRows) rows.push(...opts.extraRows(i));
+      if (!missing(i) && opts.totalLabel && series.length > 1) rows.push({ value: (opts.valueFormat || String)(totals[i]), label: opts.totalLabel });
+      if (!missing(i) && opts.extraRows) rows.push(...opts.extraRows(i));
       const title = opts.title ? opts.title(i) : opts.categories[i];
       const [ax, ay] = evt ? [evt.clientX, evt.clientY] : anchorOf(root, m.left + band * i + band / 2, y(totals[i]));
       tip.show(tipBody(title, rows), ax, ay);
@@ -226,6 +240,10 @@
     }
     const ctrl = interactive(root, n, focus, blur);
     el.replaceChildren(root);
+    // Text can only be measured once it is in the document.
+    for (const l of root.querySelectorAll("text.band-label[data-max-width]")) {
+      try { if (l.getComputedTextLength() > Number(l.dataset.maxWidth)) l.remove(); } catch (_) { /* not rendered */ }
+    }
     return root;
   }
 

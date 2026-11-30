@@ -1,5 +1,24 @@
 # Changelog
 
+## 3.3.1
+
+### Fixed
+- **"Quietest hours" on the wrong hours.** The band on *Online by hour of day* came from the timezone
+  estimate, which can be based on achievements, last-played times or friendships instead of the presence the
+  chart shows. It could land on hours the chart showed at 100% online. The band is now worked out from the
+  chart's own data, so it always matches the chart and the "usually offline" sentence under it. Its label
+  moved into the legend with the times ("Quietest hours (02:00–11:00)") instead of sitting over the bars.
+- **"Most active" picked one stray hour.** Peak and quiet hours were grown around the single highest (or
+  lowest) hour, so a profile online ~88% every evening but 90% at 01:00 was "most active 01:00–02:00". They are
+  now the longest run of hours near the top (or bottom): "most active 18:00–00:00".
+- **Hours that were never observed showed as 0% online** on *Online by hour of day* and in Compare. They are
+  now hatched as *not observed*, and their tooltip says so.
+- **Time by status left out play while appearing offline.** The *Active* part subtracted that time twice, so
+  the three parts added up to less than the time online.
+
+### Added
+- A note at the top of the README about Lavirent Challenge 0.1, a free OSINT CTF.
+
 ## 3.3.0
 
 Steam Tracker is now built around one question: what does this person's day look like?

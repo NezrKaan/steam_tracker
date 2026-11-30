@@ -227,6 +227,23 @@ def _hour_window(values: list[float | None], quiet: bool) -> tuple[int, int] | N
     return _window(values, quiet=quiet)
 
 
+def hourly_windows(r: ReportData) -> tuple[tuple[int, int], tuple[int, int]] | None:
+    """(peak, quiet) hours of the "online by hour of day" chart, in that chart's clock.
+
+    One source for both the schedule insight and the quiet band drawn on the chart, so the
+    two always agree. None until there are 3+ days and 18+ observed hours of the day.
+    """
+    a = r.activity
+    if r.grid is None or a is None or a.days < 3:
+        return None
+    hourly = r.grid.hourly("online")
+    if sum(1 for v in hourly if v is not None) < 18 or max(v or 0 for v in hourly) <= 0:
+        return None
+    peak = _hour_window(hourly, quiet=False)
+    quiet = _hour_window(hourly, quiet=True)
+    return (peak, quiet) if peak and quiet else None
+
+
 # Daily activity first; game details last (and only when asked for).
 CATEGORY_ORDER = ("timezone", "schedule", "activity", "data", "profile", "games")
 
@@ -281,21 +298,18 @@ def _build_insights(r: ReportData, lang: str = "en") -> list[Insight]:
     offset = r.grid_offset
 
     # -- schedule ------------------------------------------------------------
-    if enough and r.grid is not None:
-        hourly = r.grid.hourly("online")
-        if sum(1 for v in hourly if v is not None) >= 18 and max(v or 0 for v in hourly) > 0:
-            peak = _hour_window(hourly, quiet=False)
-            quiet = _hour_window(hourly, quiet=True)
-            if peak and quiet:
-                out.append(
-                    Insight(
-                        "peak_quiet",
-                        "schedule",
-                        "neutral",
-                        _t(lang, "peak_quiet", peak=window_text(*peak), quiet=window_text(*quiet), clock=clock_label),
-                        "hourly",
-                    )
-                )
+    windows = hourly_windows(r)
+    if windows:
+        peak, quiet = windows
+        out.append(
+            Insight(
+                "peak_quiet",
+                "schedule",
+                "neutral",
+                _t(lang, "peak_quiet", peak=window_text(*peak), quiet=window_text(*quiet), clock=clock_label),
+                "hourly",
+            )
+        )
 
     if not any(i.id == "peak_quiet" for i in out) and r.point_hours and sum(r.point_hours) >= 20:
         top = max(r.point_hours)
