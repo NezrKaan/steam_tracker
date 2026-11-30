@@ -254,7 +254,13 @@ def _scaled(profile: Sequence[float | None]) -> list[float | None]:
 
 
 def _window(profile: Sequence[float | None], *, quiet: bool) -> tuple[int, int] | None:
-    """Contiguous hours around the min (quiet) or max (peak) of the profile."""
+    """The longest stretch of quiet (near the min) or peak (near the max) hours, as (start, length).
+
+    Every hour within 20% of the min (quiet) or of the max (peak) qualifies; the longest
+    contiguous run of them wins, ties go to the more extreme run. Unobserved hours (None)
+    break a run. Anchoring on the single lowest/highest hour instead would label one stray
+    hour (say 01:00 at 90%) as "most active" while a whole evening sits at 88%.
+    """
     valid = [(h, v) for h, v in enumerate(profile) if v is not None]
     if len(valid) < MIN_VALID_HOURS:
         return None
@@ -263,22 +269,34 @@ def _window(profile: Sequence[float | None], *, quiet: bool) -> tuple[int, int] 
     if hi - lo <= 1e-9:
         return None
     if quiet:
-        anchor = min(valid, key=lambda hv: hv[1])[0]
         limit = lo + QUIET_LABEL_THRESHOLD * (hi - lo)
-        inside = lambda v: v is not None and v <= limit  # noqa: E731
+        flags = [v is not None and v <= limit for v in profile]
         max_len = 14
     else:
-        anchor = max(valid, key=lambda hv: hv[1])[0]
         limit = lo + PEAK_LABEL_THRESHOLD * (hi - lo)
-        inside = lambda v: v is not None and v >= limit  # noqa: E731
+        flags = [v is not None and v >= limit for v in profile]
         max_len = 8
-    start, length = anchor, 1
-    while length < max_len and inside(profile[(start - 1) % 24]):
-        start = (start - 1) % 24
-        length += 1
-    while length < max_len and inside(profile[(start + length) % 24]):
-        length += 1
-    return start, length
+    sign = 1.0 if quiet else -1.0  # lower score = better: low values for quiet, high for peak
+
+    def score(start: int, length: int) -> float:
+        return sign * sum(profile[(start + i) % 24] for i in range(length)) / length  # type: ignore[misc]
+
+    best: tuple[int, float, int] | None = None  # (-length, score, start)
+    for start in range(24):
+        if not flags[start] or flags[(start - 1) % 24]:
+            continue  # not the first hour of a run (hi > limit, so every run has a first hour)
+        length = 1
+        while length < 24 and flags[(start + length) % 24]:
+            length += 1
+        if length > max_len:  # keep the most extreme max_len hours of a long run
+            start = min(((start + k) % 24 for k in range(length - max_len + 1)), key=lambda s: score(s, max_len))
+            length = max_len
+        key = (-length, score(start, length), start)
+        if best is None or key < best:
+            best = key
+    if best is None:
+        return None
+    return best[2], -best[0]
 
 
 # --------------------------------------------------------------------------- #
